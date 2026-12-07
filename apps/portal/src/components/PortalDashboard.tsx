@@ -1596,6 +1596,21 @@ export function PortalDashboard({
     return filteredUsers.slice(start, start + userPageSize);
   }, [filteredUsers, userPage, userPageSize]);
 
+  const filteredUsersTotals = useMemo(() => {
+    return filteredUsers.reduce(
+      (acc, u) => {
+        const walletBalance = Number(u.walletBalance ?? 0);
+        const monthlyAllowance = Number(u.monthlyAllowance ?? 0);
+        const usedAmount = Math.max(0, monthlyAllowance - walletBalance);
+        acc.walletBalance += walletBalance;
+        acc.usedAmount += usedAmount;
+        acc.monthlyAllowance += monthlyAllowance;
+        return acc;
+      },
+      { walletBalance: 0, usedAmount: 0, monthlyAllowance: 0 }
+    );
+  }, [filteredUsers]);
+
   const paginatedMenu = useMemo(() => {
     const start = (menuPage - 1) * menuPageSize;
     return filteredMenu.slice(start, start + menuPageSize);
@@ -4510,6 +4525,7 @@ export function PortalDashboard({
                         <th className="py-3 px-4">Phòng ban</th>
                         <th className="py-3 px-4">Trạng thái</th>
                         <th className="py-3 px-4 text-right">Số dư ví</th>
+                        <th className="py-3 px-4 text-right">Số tiền đã sử dụng</th>
                         <th className="py-3 px-4 text-right">Hạn mức tháng</th>
                         <th className="py-3 px-4 text-center">Thao tác</th>
                       </tr>
@@ -4519,6 +4535,7 @@ export function PortalDashboard({
                         const isUserDisabled = Boolean(u.isDisabled || (u.isActive === false && Number(u.walletBalance ?? 0) > 0));
                         const isPending = Boolean(!u.isDisabled && u.isActive === false && Number(u.walletBalance ?? 0) === 0);
                         const isSelf = u.id === currentUser.id;
+                        const usedAmount = Math.max(0, Number(u.monthlyAllowance ?? 0) - Number(u.walletBalance ?? 0));
 
                         return (
                           <tr
@@ -4568,10 +4585,13 @@ export function PortalDashboard({
                                 </span>
                               )}
                             </td>
-                            <td className="py-3 px-4 text-right font-extrabold text-emerald-600">
+                            <td className="py-3 px-4 text-right font-mono font-extrabold text-emerald-600">
                               {formatVnd(u.walletBalance)}
                             </td>
-                            <td className="py-3 px-4 text-right text-slate-500 font-semibold">
+                            <td className="py-3 px-4 text-right font-mono font-bold text-amber-600">
+                              {formatVnd(usedAmount)}
+                            </td>
+                            <td className="py-3 px-4 text-right font-mono text-slate-500 font-semibold">
                               {formatVnd(u.monthlyAllowance)}
                             </td>
                             <td className="py-3 px-4 text-center" onClick={(e) => e.stopPropagation()}>
@@ -4660,6 +4680,25 @@ export function PortalDashboard({
                         );
                       })}
                     </tbody>
+                    {filteredUsers.length > 0 && (
+                      <tfoot className="bg-slate-100/90 border-t-2 border-slate-300 font-bold text-slate-900">
+                        <tr>
+                          <td colSpan={5} className="py-3.5 px-4 text-xs uppercase tracking-wider text-slate-700">
+                            Tổng cộng ({filteredUsers.length} cán bộ)
+                          </td>
+                          <td className="py-3.5 px-4 text-right font-mono font-extrabold text-emerald-700">
+                            {formatVnd(filteredUsersTotals.walletBalance)}
+                          </td>
+                          <td className="py-3.5 px-4 text-right font-mono font-extrabold text-amber-700">
+                            {formatVnd(filteredUsersTotals.usedAmount)}
+                          </td>
+                          <td className="py-3.5 px-4 text-right font-mono font-extrabold text-slate-800">
+                            {formatVnd(filteredUsersTotals.monthlyAllowance)}
+                          </td>
+                          <td className="py-3.5 px-4" />
+                        </tr>
+                      </tfoot>
+                    )}
                   </table>
                   {filteredUsers.length === 0 && (
                     <div className="p-8 text-center text-slate-400 text-xs">

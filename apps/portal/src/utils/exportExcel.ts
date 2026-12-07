@@ -1,6 +1,136 @@
-import * as XLSX from 'xlsx';
+import * as XLSXNamespace from 'xlsx-js-style';
 import type { Order, UserProfile, MenuItem } from '@canteen/shared';
 import { formatVnd, getOrderDisplayItems } from '@canteen/shared';
+
+const XLSX: any = (XLSXNamespace as any).default || XLSXNamespace;
+
+interface ExcelStyleOptions {
+  /** Số dòng cuối cùng là dòng Tổng cộng (nếu có) */
+  hasTotalRow?: boolean;
+  /** Danh sách tên cột căn giữa (STT, ID, Mã, Ngày, Giờ, SĐT, Trạng thái...) */
+  centerColumns?: string[];
+  /** Danh sách tên cột số/tiền tệ căn phải */
+  rightColumns?: string[];
+  /** Danh sách tên cột định dạng số tiền (#,##0) */
+  currencyColumns?: string[];
+}
+
+const THIN_BORDER = {
+  top: { style: 'thin', color: { rgb: 'D9E1F2' } },
+  bottom: { style: 'thin', color: { rgb: 'D9E1F2' } },
+  left: { style: 'thin', color: { rgb: 'D9E1F2' } },
+  right: { style: 'thin', color: { rgb: 'D9E1F2' } },
+};
+
+/**
+ * Áp dụng chuẩn format Excel chuyên nghiệp:
+ * - Font mặc định: Aptos 11pt (Header Bold trắng trên nền Navy #1F4E79)
+ * - Căn lề: Số căn phải, ID/Code/Ngày căn giữa, Văn bản căn trái
+ * - Bật Freeze panes dòng tiêu đề & AutoFilter
+ */
+function applyProfessionalExcelStyling(ws: any, options: ExcelStyleOptions = {}): void {
+  if (!ws || !ws['!ref']) return;
+  const range = XLSX.utils.decode_range(ws['!ref']);
+  const totalRowIdx = options.hasTotalRow ? range.e.r : -1;
+
+  const centerSet = new Set(options.centerColumns || []);
+  const rightSet = new Set(options.rightColumns || []);
+  const currencySet = new Set(options.currencyColumns || []);
+
+  // Đọc tên các cột ở dòng Header (r = 0)
+  const headers: string[] = [];
+  for (let C = range.s.c; C <= range.e.c; ++C) {
+    const cellRef = XLSX.utils.encode_cell({ r: range.s.r, c: C });
+    headers[C] = ws[cellRef]?.v != null ? String(ws[cellRef].v) : '';
+  }
+
+  // Thiết lập chiều cao dòng (Header cao hơn cho thoáng)
+  ws['!rows'] = [];
+  for (let R = range.s.r; R <= range.e.r; ++R) {
+    if (R === range.s.r) {
+      ws['!rows'][R] = { hpt: 28 };
+    } else if (R === totalRowIdx) {
+      ws['!rows'][R] = { hpt: 24 };
+    } else {
+      ws['!rows'][R] = { hpt: 21 };
+    }
+  }
+
+  for (let R = range.s.r; R <= range.e.r; ++R) {
+    const isHeader = R === range.s.r;
+    const isTotal = R === totalRowIdx;
+    const isZebra = !isHeader && !isTotal && R % 2 === 0;
+
+    for (let C = range.s.c; C <= range.e.c; ++C) {
+      const cellRef = XLSX.utils.encode_cell({ r: R, c: C });
+      if (!ws[cellRef]) {
+        ws[cellRef] = { t: 's', v: '' };
+      }
+      const cell = ws[cellRef];
+      const headerName = headers[C] || '';
+
+      let hAlign: 'left' | 'center' | 'right' = 'left';
+      if (isHeader) {
+        hAlign = rightSet.has(headerName) ? 'right' : centerSet.has(headerName) ? 'center' : 'left';
+      } else if (centerSet.has(headerName)) {
+        hAlign = 'center';
+      } else if (rightSet.has(headerName) || typeof cell.v === 'number') {
+        hAlign = 'right';
+      }
+
+      if (isHeader) {
+        cell.s = {
+          font: { name: 'Aptos', sz: 11, bold: true, color: { rgb: 'FFFFFF' } },
+          fill: { fgColor: { rgb: '1F4E79' } },
+          alignment: { horizontal: hAlign, vertical: 'center', wrapText: true },
+          border: {
+            top: { style: 'thin', color: { rgb: '1F4E79' } },
+            bottom: { style: 'medium', color: { rgb: '163A5A' } },
+            left: { style: 'thin', color: { rgb: '2E6DA4' } },
+            right: { style: 'thin', color: { rgb: '2E6DA4' } },
+          },
+        };
+      } else if (isTotal) {
+        cell.s = {
+          font: { name: 'Aptos', sz: 11, bold: true, color: { rgb: '0F172A' } },
+          fill: { fgColor: { rgb: 'E8EEF5' } },
+          alignment: { horizontal: hAlign, vertical: 'center' },
+          border: {
+            top: { style: 'medium', color: { rgb: '1F4E79' } },
+            bottom: { style: 'double', color: { rgb: '1F4E79' } },
+            left: { style: 'thin', color: { rgb: 'CBD5E1' } },
+            right: { style: 'thin', color: { rgb: 'CBD5E1' } },
+          },
+        };
+        if (currencySet.has(headerName) && typeof cell.v === 'number') {
+          cell.z = '#,##0';
+        }
+      } else {
+        cell.s = {
+          font: { name: 'Aptos', sz: 11, bold: false, color: { rgb: '0F172A' } },
+          fill: { fgColor: { rgb: isZebra ? 'F8FAFC' : 'FFFFFF' } },
+          alignment: { horizontal: hAlign, vertical: 'center' },
+          border: THIN_BORDER,
+        };
+        if (currencySet.has(headerName) && typeof cell.v === 'number') {
+          cell.z = '#,##0';
+        }
+      }
+    }
+  }
+
+  // Cố định dòng tiêu đề (Freeze panes)
+  ws['!views'] = [{ state: 'frozen', ySplit: 1 }];
+
+  // Bật AutoFilter (chỉ bao gồm phần dữ liệu, không gộp dòng Tổng cộng)
+  const filterEndRow = options.hasTotalRow && range.e.r > 0 ? range.e.r - 1 : range.e.r;
+  ws['!autofilter'] = {
+    ref: XLSX.utils.encode_range({
+      s: { r: range.s.r, c: range.s.c },
+      e: { r: filterEndRow, c: range.e.c },
+    }),
+  };
+}
 
 /**
  * Xuất danh sách đơn hàng ra file Excel (.xlsx) chuẩn tiếng Việt có dấu
@@ -76,6 +206,12 @@ export function exportOrdersToExcel(orders: Order[], filenamePrefix = 'Danh_sach
     { wch: 30 }, // Ghi chú
   ];
 
+  applyProfessionalExcelStyling(worksheet, {
+    centerColumns: ['STT', 'Mã đơn hàng', 'Thời gian đặt', 'Ngày nhận suất ăn', 'Giờ nhận', 'Số điện thoại', 'Mã QR sử dụng'],
+    rightColumns: ['Tổng số suất', 'Tổng tiền (VNĐ)'],
+    currencyColumns: ['Tổng tiền (VNĐ)'],
+  });
+
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, worksheet, 'Danh sách đơn hàng');
 
@@ -102,7 +238,19 @@ export function exportUsersToExcel(users: UserProfile[], filenamePrefix = 'Danh_
     teacher: 'Giáo viên / Cán bộ nhân viên',
   };
 
-  const rows = users.map((u, idx) => {
+  let totalWalletBalance = 0;
+  let totalUsedAmount = 0;
+  let totalMonthlyAllowance = 0;
+
+  const rows: Record<string, any>[] = users.map((u, idx) => {
+    const walletBalance = Number(u.walletBalance || 0);
+    const monthlyAllowance = Number(u.monthlyAllowance || 0);
+    const usedAmount = Math.max(0, monthlyAllowance - walletBalance);
+
+    totalWalletBalance += walletBalance;
+    totalUsedAmount += usedAmount;
+    totalMonthlyAllowance += monthlyAllowance;
+
     return {
       'STT': idx + 1,
       'Họ và tên': u.name,
@@ -112,11 +260,29 @@ export function exportUsersToExcel(users: UserProfile[], filenamePrefix = 'Danh_
       'Phòng làm việc mặc định': u.defaultRoom || '',
       'Vai trò hệ thống': roleMap[u.role] || u.role,
       'Chức danh': u.roleTitle || '',
-      'Số dư ví hiện tại (VNĐ)': Number(u.walletBalance || 0),
-      'Hạn mức ví tháng (VNĐ)': Number(u.monthlyAllowance || 0),
+      'Số dư ví hiện tại (VNĐ)': walletBalance,
+      'Số tiền đã sử dụng (VNĐ)': usedAmount,
+      'Hạn mức ví tháng (VNĐ)': monthlyAllowance,
       'Trạng thái tài khoản': u.isActive === false ? 'Chờ duyệt & nạp ví' : 'Đang hoạt động',
       'Ngày tạo tài khoản': u.createdAt ? new Date(u.createdAt).toLocaleDateString('vi-VN') : '',
     };
+  });
+
+  // Dòng Tổng cộng cuối bảng
+  rows.push({
+    'STT': '',
+    'Họ và tên': `TỔNG CỘNG (${users.length} cán bộ)`,
+    'Email': '',
+    'Số điện thoại': '',
+    'Phòng ban / Đơn vị': '',
+    'Phòng làm việc mặc định': '',
+    'Vai trò hệ thống': '',
+    'Chức danh': '',
+    'Số dư ví hiện tại (VNĐ)': totalWalletBalance,
+    'Số tiền đã sử dụng (VNĐ)': totalUsedAmount,
+    'Hạn mức ví tháng (VNĐ)': totalMonthlyAllowance,
+    'Trạng thái tài khoản': '',
+    'Ngày tạo tài khoản': '',
   });
 
   const worksheet = XLSX.utils.json_to_sheet(rows);
@@ -132,10 +298,18 @@ export function exportUsersToExcel(users: UserProfile[], filenamePrefix = 'Danh_
     { wch: 25 }, // Vai trò
     { wch: 22 }, // Chức danh
     { wch: 24 }, // Số dư ví
+    { wch: 24 }, // Số tiền đã sử dụng
     { wch: 24 }, // Hạn mức tháng
     { wch: 22 }, // Trạng thái
     { wch: 18 }, // Ngày tạo
   ];
+
+  applyProfessionalExcelStyling(worksheet, {
+    hasTotalRow: true,
+    centerColumns: ['STT', 'Số điện thoại', 'Trạng thái tài khoản', 'Ngày tạo tài khoản'],
+    rightColumns: ['Số dư ví hiện tại (VNĐ)', 'Số tiền đã sử dụng (VNĐ)', 'Hạn mức ví tháng (VNĐ)'],
+    currencyColumns: ['Số dư ví hiện tại (VNĐ)', 'Số tiền đã sử dụng (VNĐ)', 'Hạn mức ví tháng (VNĐ)'],
+  });
 
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, worksheet, 'Danh sách Cán bộ & Ví');
@@ -183,6 +357,12 @@ export function exportMenuToExcel(
     { wch: 38 }, // Link ảnh (tùy chọn)
     { wch: 24 }, // Ngày phục vụ (YYYY-MM-DD)
   ];
+
+  applyProfessionalExcelStyling(worksheet, {
+    centerColumns: ['Ngày phục vụ (YYYY-MM-DD)'],
+    rightColumns: ['Đơn giá (VNĐ)', 'Số lượng chuẩn bị'],
+    currencyColumns: ['Đơn giá (VNĐ)'],
+  });
 
   const workbook = XLSX.utils.book_new();
   const safeSheetName = `Thuc_Don_${(siteCode || 'Canteen').toUpperCase()}`.substring(0, 31);
@@ -521,6 +701,11 @@ export function exportAccountingReconciliationToExcel(
     { wch: 20 }, // Trạng thái đơn
     { wch: 28 }, // Ghi chú đơn
   ];
+  applyProfessionalExcelStyling(wsDetail, {
+    centerColumns: ['STT', 'Mã đơn hàng', 'Ngày nhận', 'Giờ nhận', 'Thời gian đặt', 'Số điện thoại'],
+    rightColumns: ['Đơn giá (VNĐ)', 'Số lượng', 'Thành tiền món (VNĐ)', 'Tổng bill đơn (VNĐ)'],
+    currencyColumns: ['Đơn giá (VNĐ)', 'Thành tiền món (VNĐ)', 'Tổng bill đơn (VNĐ)'],
+  });
   XLSX.utils.book_append_sheet(workbook, wsDetail, '1. Chi tiết Món & Đơn');
 
   // Sheet 2
@@ -538,6 +723,11 @@ export function exportAccountingReconciliationToExcel(
     { wch: 24 }, // PT Thanh toán
     { wch: 20 }, // Ngày phát sinh
   ];
+  applyProfessionalExcelStyling(wsCustomer, {
+    centerColumns: ['STT', 'Số điện thoại', 'Ngày phát sinh'],
+    rightColumns: ['Số đơn đặt', 'Tổng số suất', 'Tổng bill thanh toán (VNĐ)'],
+    currencyColumns: ['Tổng bill thanh toán (VNĐ)'],
+  });
   XLSX.utils.book_append_sheet(workbook, wsCustomer, '2. Tổng hợp Khách hàng');
 
   // Sheet 3
@@ -554,6 +744,20 @@ export function exportAccountingReconciliationToExcel(
     { wch: 16 }, // Ăn tại chỗ
     { wch: 16 }, // Giao phòng
   ];
+  applyProfessionalExcelStyling(wsDaily, {
+    centerColumns: ['STT', 'Ngày'],
+    rightColumns: [
+      'Tổng số đơn',
+      'Tổng suất bán',
+      'Tổng doanh thu (VNĐ)',
+      'Doanh thu Ví (VNĐ)',
+      'Doanh thu Tiền mặt/CK (VNĐ)',
+      'Giá trị TB/đơn (VNĐ)',
+      'Ăn tại chỗ',
+      'Giao phòng',
+    ],
+    currencyColumns: ['Tổng doanh thu (VNĐ)', 'Doanh thu Ví (VNĐ)', 'Doanh thu Tiền mặt/CK (VNĐ)', 'Giá trị TB/đơn (VNĐ)'],
+  });
   XLSX.utils.book_append_sheet(workbook, wsDaily, '3. Doanh thu theo Ngày');
 
   // Sheet 4
@@ -567,6 +771,11 @@ export function exportAccountingReconciliationToExcel(
     { wch: 22 }, // Tổng thành tiền
     { wch: 20 }, // Tỷ trọng sản lượng
   ];
+  applyProfessionalExcelStyling(wsDishes, {
+    centerColumns: ['STT', 'Tỷ trọng sản lượng (%)'],
+    rightColumns: ['Đơn giá (VNĐ)', 'Số lượng đã bán (suất)', 'Tổng thành tiền (VNĐ)'],
+    currencyColumns: ['Đơn giá (VNĐ)', 'Tổng thành tiền (VNĐ)'],
+  });
   XLSX.utils.book_append_sheet(workbook, wsDishes, '4. Sản lượng từng Món');
 
   const now = new Date();
