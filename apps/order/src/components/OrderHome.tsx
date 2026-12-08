@@ -438,9 +438,11 @@ export function OrderHome({
       }
     }
 
+    const effectivePickupTime = deliveryMethod === 'room_delivery' ? '12:00' : pickupTime;
+
     // Kết hợp giờ dùng bữa mong muốn và ghi chú dặn dò để admin và bill POS in đầy đủ
     const finalNote = [
-      pickupTime ? `Giờ dùng bữa: ${pickupTime}` : '',
+      effectivePickupTime ? `Giờ dùng bữa: ${effectivePickupTime}` : '',
       orderNote.trim(),
     ].filter(Boolean).join(' | ');
 
@@ -457,7 +459,7 @@ export function OrderHome({
         })),
         deliveryMethod,
         roomNumber: deliveryMethod === 'room_delivery' ? roomNumber.trim() : undefined,
-        pickupTime,
+        pickupTime: effectivePickupTime,
         note: finalNote || undefined,
         isExceptionOrder: !isGuest && !timeStatus.isOpen && Boolean(exceptionToken.trim()),
         exceptionToken: !isGuest ? exceptionToken.trim() || undefined : undefined,
@@ -487,7 +489,7 @@ export function OrderHome({
             paymentMethod: guestPaymentMethod,
             guestName: guestName.trim() || (deliveryMethod === 'dine_in' ? 'Khách ăn tại Canteen' : 'Khách vãng lai'),
             guestPhone: guestPhone.trim() || (deliveryMethod === 'dine_in' ? 'Tại quầy' : ''),
-            pickupTime,
+            pickupTime: effectivePickupTime,
             site: activeSite,
           };
           setGuestWaitingOrder(guestOrderObj);
@@ -524,7 +526,7 @@ export function OrderHome({
           }
           setFeedbackModal({
             title: 'Đặt món thành công! 🎉',
-            message: `Mã đơn hàng: ${result.order_code}\nTổng thanh toán: ${formatVnd(result.total_amount || cartSubtotal)}\nThời gian nhận: ${pickupTime}${orderNote.trim() ? `\nGhi chú: ${orderNote.trim()}` : ''}`,
+            message: `Mã đơn hàng: ${result.order_code}\nTổng thanh toán: ${formatVnd(result.total_amount || cartSubtotal)}\nThời gian nhận: ${effectivePickupTime}${orderNote.trim() ? `\nGhi chú: ${orderNote.trim()}` : ''}`,
             type: 'success',
           });
           setCart({});
@@ -1490,7 +1492,11 @@ export function OrderHome({
 
                   <button
                     type="button"
-                    onClick={() => setDeliveryMethod('room_delivery')}
+                    onClick={() => {
+                      setDeliveryMethod('room_delivery');
+                      setPickupTime('12:00');
+                      setIsCustomTimeMode(false);
+                    }}
                     className={`p-3 rounded-2xl border text-left flex flex-col justify-between transition cursor-pointer ${
                       deliveryMethod === 'room_delivery'
                         ? 'border-teal-600 bg-teal-50/60 ring-2 ring-teal-500/20'
@@ -1504,7 +1510,7 @@ export function OrderHome({
                     />
                     <div>
                       <p className="text-xs font-bold text-slate-800">Giao tận phòng</p>
-                      <p className="text-[11px] text-slate-500 mt-0.5">Canteen chuyển đến</p>
+                      <p className="text-[11px] text-slate-500 mt-0.5">Giao cố định lúc 12:00</p>
                     </div>
                   </button>
                 </div>
@@ -1532,70 +1538,86 @@ export function OrderHome({
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
                   <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider">
-                    Giờ dùng bữa mong muốn
+                    {deliveryMethod === 'room_delivery' ? 'Khung giờ giao tận phòng' : 'Giờ dùng bữa mong muốn'}
                   </label>
                   <span className="text-xs font-bold text-teal-700 font-mono bg-teal-50 px-2.5 py-0.5 rounded-lg border border-teal-200">
-                    {pickupTime || '11:30'}
+                    {deliveryMethod === 'room_delivery' ? '12:00' : (pickupTime || '11:30')}
                   </span>
                 </div>
 
-                {/* Preset Options from 9h30 to 13h */}
-                <div className="grid grid-cols-4 gap-1.5">
-                  {['09:30', '10:00', '10:30', '11:00', '11:30', '12:00', '12:30', '13:00'].map((time) => (
-                    <button
-                      key={time}
-                      type="button"
-                      onClick={() => {
-                        setPickupTime(time);
-                        setIsCustomTimeMode(false);
-                      }}
-                      className={`py-2 rounded-xl text-xs font-semibold transition cursor-pointer font-mono ${
-                        pickupTime === time && !isCustomTimeMode
-                          ? 'bg-slate-900 text-white shadow-xs'
-                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                      }`}
-                    >
-                      {time}
-                    </button>
-                  ))}
-                </div>
-
-                {/* Custom Time Input */}
-                <div className="pt-0.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setIsCustomTimeMode(!isCustomTimeMode)}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition cursor-pointer flex items-center gap-1.5 ${
-                        isCustomTimeMode
-                          ? 'bg-teal-50 border-teal-300 text-teal-800 font-bold'
-                          : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
-                      }`}
-                    >
-                      <Clock className="w-3.5 h-3.5" />
-                      <span>{isCustomTimeMode ? 'Đang tự nhập giờ:' : 'Tự nhập giờ mong muốn'}</span>
-                    </button>
-                    {isCustomTimeMode && (
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          type="time"
-                          min="09:00"
-                          max="14:00"
-                          value={pickupTime}
-                          onChange={(e) => setPickupTime(e.target.value)}
-                          className="px-2.5 py-1.5 bg-white border border-teal-300 rounded-xl text-xs font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500"
-                        />
-                        <input
-                          type="text"
-                          placeholder="Hoặc gõ VD: 11h20..."
-                          value={pickupTime}
-                          onChange={(e) => setPickupTime(e.target.value)}
-                          className="w-28 px-2.5 py-1.5 bg-white border border-teal-300 rounded-xl text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500"
-                        />
-                      </div>
-                    )}
+                {deliveryMethod === 'room_delivery' ? (
+                  <div className="p-3 rounded-xl bg-teal-50/70 border border-teal-200 flex items-center gap-2.5">
+                    <div className="w-12 h-8 rounded-lg bg-slate-900 text-white font-mono text-xs font-bold flex items-center justify-center shrink-0">
+                      12:00
+                    </div>
+                    <div className="text-xs text-teal-900 leading-snug">
+                      <p className="font-bold">Khung giờ cố định: 12:00</p>
+                      <p className="text-[11px] text-teal-700 mt-0.5">
+                        Đơn giao tận phòng chỉ áp dụng giao vào khung 12:00, không thể chọn giờ khác.
+                      </p>
+                    </div>
                   </div>
-                </div>
+                ) : (
+                  <>
+                    {/* Preset Options from 9h30 to 13h */}
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {['09:30', '10:00', '10:30', '11:00', '11:30', '12:00', '12:30', '13:00'].map((time) => (
+                        <button
+                          key={time}
+                          type="button"
+                          onClick={() => {
+                            setPickupTime(time);
+                            setIsCustomTimeMode(false);
+                          }}
+                          className={`py-2 rounded-xl text-xs font-semibold transition cursor-pointer font-mono ${
+                            pickupTime === time && !isCustomTimeMode
+                              ? 'bg-slate-900 text-white shadow-xs'
+                              : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                          }`}
+                        >
+                          {time}
+                        </button>
+                      ))}
+                    </div>
+
+                    {/* Custom Time Input */}
+                    <div className="pt-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setIsCustomTimeMode(!isCustomTimeMode)}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition cursor-pointer flex items-center gap-1.5 ${
+                            isCustomTimeMode
+                              ? 'bg-teal-50 border-teal-300 text-teal-800 font-bold'
+                              : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                          }`}
+                        >
+                          <Clock className="w-3.5 h-3.5" />
+                          <span>{isCustomTimeMode ? 'Đang tự nhập giờ:' : 'Tự nhập giờ mong muốn'}</span>
+                        </button>
+                        {isCustomTimeMode && (
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="time"
+                              min="09:00"
+                              max="14:00"
+                              value={pickupTime}
+                              onChange={(e) => setPickupTime(e.target.value)}
+                              className="px-2.5 py-1.5 bg-white border border-teal-300 rounded-xl text-xs font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500"
+                            />
+                            <input
+                              type="text"
+                              placeholder="Hoặc gõ VD: 11h20..."
+                              value={pickupTime}
+                              onChange={(e) => setPickupTime(e.target.value)}
+                              className="w-28 px-2.5 py-1.5 bg-white border border-teal-300 rounded-xl text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500"
+                            />
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </>
+                )}
               </div>
 
               {/* Dish Note for Kitchen & POS Bill */}

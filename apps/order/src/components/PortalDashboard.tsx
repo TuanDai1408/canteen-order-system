@@ -19,6 +19,10 @@ import {
   parseItemsFromNote,
   getOrderDisplayItems,
   getOrderTickets,
+  type OrderTicket,
+  buildConsolidatedKitchenBarBills,
+  type ConsolidatedSummaryTicket,
+  type ConsolidatedSummaryResult,
   getCachedOrders,
   setCachedOrders,
   DEFAULT_MENU_ITEMS,
@@ -43,6 +47,7 @@ import {
   printTestTicket,
   printOrderToAllPrinters,
   printSingleTicket,
+  printConsolidatedBills,
   fetchOrderWithItems,
   markBillPrinted,
   unmarkBillPrinted,
@@ -408,10 +413,23 @@ export function PortalDashboard({
 
   // Tab chọn loại phiếu in khi xem trước bill (Tất cả / Bill Tổng / Bếp Cơm / Bếp Nước)
   const [previewTicketTab, setPreviewTicketTab] = useState<'all' | 'total' | 'food' | 'drink'>('all');
+  // Phiếu đơn lẻ dùng khi in fallback window.print() từ nút "In riêng phiếu này"
+  const [fallbackSpecificTicket, setFallbackSpecificTicket] = useState<OrderTicket | null>(null);
+  // Trạng thái in Bảng Tổng Hợp Bếp qua #pos-print-root
+  const [isPrintingKitchenSummary, setIsPrintingKitchenSummary] = useState(false);
+  // Trạng thái in Bill Tổng Gộp tách riêng Quầy Bếp & Quầy Bar
+  const [consolidatedPrintOrders, setConsolidatedPrintOrders] = useState<Order[] | null>(null);
+  const [consolidatedFallbackTickets, setConsolidatedFallbackTickets] = useState<ConsolidatedSummaryTicket[] | null>(null);
+
+  const consolidatedSummary: ConsolidatedSummaryResult | null = useMemo(() => {
+    if (!consolidatedPrintOrders || consolidatedPrintOrders.length === 0) return null;
+    return buildConsolidatedKitchenBarBills(consolidatedPrintOrders, menu);
+  }, [consolidatedPrintOrders, menu]);
 
   // Reset tab về 'all' khi mở đơn hàng mới
   useEffect(() => {
     setPreviewTicketTab('all');
+    setFallbackSpecificTicket(null);
   }, [printReceiptOrder?.id]);
 
   // Tự động đóng popup "In thành công" sau 2.5 giây
@@ -735,7 +753,7 @@ export function PortalDashboard({
     return () => {
       window.removeEventListener('canteen_new_order_inserted', handleNewOrderInserted);
     };
-  }, [menu, orders, users, receiptPaperSize, onRefresh]);
+  }, [menu, orders, users, receiptPaperSize, onRefresh, selectedSiteCode]);
 
 
   // Bật/tắt chế độ tự động in
@@ -837,9 +855,136 @@ export function PortalDashboard({
     }
   };
 
+  // In Bảng Tổng Hợp Bếp (hiển thị qua #pos-print-root để không bị @media print ẩn #root)
+  const handlePrintKitchenSummary = () => {
+    setPrintReceiptOrder(null);
+    setBatchPrintOrders(null);
+    setFallbackSpecificTicket(null);
+    setConsolidatedFallbackTickets(null);
+    setIsPrintingKitchenSummary(true);
+    const handleAfterPrint = () => {
+      window.removeEventListener('afterprint', handleAfterPrint);
+      setIsPrintingKitchenSummary(false);
+    };
+    window.addEventListener('afterprint', handleAfterPrint, { once: true });
+    setTimeout(() => {
+      window.print();
+    }, 80);
+  };
+
+  // In Bill Tổng Gộp tách riêng Quầy Bếp & Quầy Bar (ưu tiên QZ Tray, fallback window.print)
+  const handlePrintConsolidatedTickets = async (
+    ticketsToPrint: ConsolidatedSummaryTicket[],
+    closeModalOnSuccess = true
+  ) => {
+    if (!ticketsToPrint || ticketsToPrint.length === 0) return;
+    setIsPrinting(true);
+    const activeSiteName =
+      activeSite?.name ||
+      (selectedSiteCode === 'g_group' ? 'Canteen G-Group' : 'Bếp ăn ĐH Hùng Vương');
+
+    const triggerFallback = () => {
+      setPrintReceiptOrder(null);
+      setBatchPrintOrders(null);
+      setFallbackSpecificTicket(null);
+      setIsPrintingKitchenSummary(false);
+      setConsolidatedFallbackTickets(ticketsToPrint);
+      setMsg({
+        type: 'ok',
+        text: 'Không tìm thấy QZ Tray — đang mở hộp thoại in trình duyệt cho Bill Tổng Quầy Bếp / Quầy Bar.',
+      });
+      const handleAfterPrint = () => {
+        window.removeEventListener('afterprint', handleAfterPrint);
+        setConsolidatedFallbackTickets(null);
+        if (closeModalOnSuccess) setConsolidatedPrintOrders(null);
+        setPrintSuccessInfo({
+          orderCode: 'Bill Tổng Bếp / Bar',
+          printedCount: ticketsToPrint.length,
+          message: `Đã gửi in ${ticketsToPrint.length} phiếu tổng (${ticketsToPrint.map((t) => (t.type === 'kitchen' ? 'Quầy Bếp' : 'Quầy Bar')).join(' & ')})`,
+        });
+      };
+      window.addEventListener('afterprint', handleAfterPrint, { once: true });
+      setTimeout(() => {
+        window.print();
+      }, 80);
+    };
+
+    try {
+      const res = await printConsolidatedBills(
+        ticketsToPrint,
+        printerConfig,
+        receiptPaperSize,
+        activeSiteName
+      );
+      if (res.success) {
+        const count = res.results.filter((r) => r.success).length;
+        if (closeModalOnSuccess) setConsolidatedPrintOrders(null);
+        if (res.hasErrors) {
+          setMsg({
+            type: 'err',
+            text: `⚠️ Đã in ${count}/${ticketsToPrint.length} phiếu tổng. Lỗi: ${res.errorMessage}`,
+          });
+        } else {
+          setPrintSuccessInfo({
+            orderCode: 'Bill Tổng Bếp / Bar',
+            printedCount: count,
+            message: `Đã in thành công ${count} phiếu tổng (${ticketsToPrint.map((t) => (t.type === 'kitchen' ? 'Quầy Bếp' : 'Quầy Bar')).join(' & ')})`,
+          });
+        }
+        return;
+      }
+
+      if (res.fallbackNeeded) {
+        triggerFallback();
+        return;
+      }
+
+      setMsg({
+        type: 'err',
+        text: res.errorMessage || 'Không thể in Bill Tổng qua máy in POS.',
+      });
+    } catch (err) {
+      console.warn('[Consolidated Print Error] Fallback to window.print():', err);
+      triggerFallback();
+    } finally {
+      setIsPrinting(false);
+    }
+  };
+
   // Xử lý in riêng 1 phiếu in cụ thể (chỉ in Bill Tổng, hoặc chỉ in Bếp Cơm, hoặc chỉ in Bếp Nước)
   const handlePrintSpecificTicket = async (order: Order, ticket: OrderTicket) => {
     setIsPrinting(true);
+    const triggerSpecificFallbackPrint = () => {
+      console.info('[Print Fallback] In riêng phiếu qua window.print():', ticket.ticketType);
+      setFallbackSpecificTicket(ticket);
+      setMsg({
+        type: 'ok',
+        text: 'Không tìm thấy QZ Tray — đang in riêng phiếu đã chọn qua hộp thoại trình duyệt.',
+      });
+      const billType: BillType =
+        ticket.ticketType === 'total' ? 'tong' : ticket.ticketType === 'food' ? 'com' : 'nuoc';
+      const handleAfterPrint = async () => {
+        window.removeEventListener('afterprint', handleAfterPrint);
+        setFallbackSpecificTicket(null);
+        setPrintReceiptOrder(null);
+        try {
+          await markBillPrinted(order.id, billType);
+        } catch (err) {
+          console.warn('[Print Fallback] markBillPrinted notice:', err);
+        }
+        await onRefresh();
+        setPrintSuccessInfo({
+          orderCode: order.orderCode,
+          printedCount: 1,
+          message: `Đã in: ${ticket.subtitle || ticket.title}`,
+        });
+      };
+      window.addEventListener('afterprint', handleAfterPrint, { once: true });
+      setTimeout(() => {
+        window.print();
+      }, 80);
+    };
+
     try {
       const orderOwner = users.find((u) => u.id === order.userId);
       const walletBalanceAfter = orderOwner?.walletBalance;
@@ -862,30 +1007,11 @@ export function PortalDashboard({
         return;
       }
 
-      // Fallback về window.print()
-      console.info('[Print Fallback] In riêng phiếu qua window.print()');
-      const billType: BillType =
-        ticket.ticketType === 'total' ? 'tong' : ticket.ticketType === 'food' ? 'com' : 'nuoc';
-      const handleAfterPrint = async () => {
-        window.removeEventListener('afterprint', handleAfterPrint);
-        setPrintReceiptOrder(null);
-        try {
-          await markBillPrinted(order.id, billType);
-        } catch (err) {
-          console.warn('[Print Fallback] markBillPrinted notice:', err);
-        }
-        await onRefresh();
-        setPrintSuccessInfo({
-          orderCode: order.orderCode,
-          printedCount: 1,
-          message: `Đã in: ${ticket.subtitle || ticket.title}`,
-        });
-      };
-      window.addEventListener('afterprint', handleAfterPrint, { once: true });
-      window.print();
+      // Fallback về window.print() chỉ với đúng phiếu đang chọn
+      triggerSpecificFallbackPrint();
     } catch (err: any) {
       console.warn('[Print Specific Ticket Error]:', err);
-      window.print();
+      triggerSpecificFallbackPrint();
     } finally {
       setIsPrinting(false);
     }
@@ -1011,42 +1137,50 @@ export function PortalDashboard({
   // Xử lý in hàng loạt nhiều đơn qua QZ Tray (fallback window.print nếu chưa mở QZ Tray)
   const handlePrintBatchReceipts = async (batchOrders: Order[]) => {
     setIsPrinting(true);
+    const triggerBatchFallbackPrint = () => {
+      console.info('[Batch Print Fallback] QZ Tray không khả dụng, dùng window.print()');
+      setMsg({
+        type: 'ok',
+        text: 'Không tìm thấy QZ Tray — đang in hàng loạt theo cách thông thường (chọn máy in thủ công).',
+      });
+      const handleAfterPrint = async () => {
+        window.removeEventListener('afterprint', handleAfterPrint);
+        setBatchPrintOrders(null);
+        setBatchTestCount(null);
+        try {
+          for (const ord of batchOrders) {
+            await markBillPrinted(ord.id, 'tong');
+            if (printerConfig.splitBillsEnabled) {
+              const reqs = getOrderBillRequirements(ord, menu, printerConfig);
+              if (reqs.hasFood && printerConfig.comPrinterName?.trim()) await markBillPrinted(ord.id, 'com');
+              if (reqs.hasDrink && printerConfig.nuocPrinterName?.trim()) await markBillPrinted(ord.id, 'nuoc');
+            }
+          }
+        } catch (err) {
+          console.warn('[Batch Print Fallback] markBillPrinted notice:', err);
+        }
+        await onRefresh();
+        let expectedTotal = 0;
+        for (const ord of batchOrders) {
+          const reqs = getOrderBillRequirements(ord, menu, printerConfig);
+          expectedTotal += printerConfig.splitBillsEnabled
+            ? 1 + (reqs.hasFood && printerConfig.comPrinterName?.trim() ? 1 : 0) + (reqs.hasDrink && printerConfig.nuocPrinterName?.trim() ? 1 : 0)
+            : 1;
+        }
+        setPrintSuccessInfo({
+          orderCode: `${batchOrders.length} đơn hàng`,
+          printedCount: expectedTotal,
+          message: `Đã in thành công ${expectedTotal} phiếu cho ${batchOrders.length} đơn hàng`,
+        });
+      };
+      window.addEventListener('afterprint', handleAfterPrint, { once: true });
+      window.print();
+    };
+
     try {
       const conn = await connectQz();
       if (!conn.success) {
-        console.info('[Batch Print Fallback] QZ Tray không khả dụng, dùng window.print()');
-        setMsg({
-          type: 'ok',
-          text: 'Không tìm thấy QZ Tray — đang in hàng loạt theo cách thông thường (chọn máy in thủ công).',
-        });
-        const handleAfterPrint = async () => {
-          window.removeEventListener('afterprint', handleAfterPrint);
-          setBatchPrintOrders(null);
-          setBatchTestCount(null);
-          try {
-            for (const ord of batchOrders) {
-              await markBillPrinted(ord.id, 'tong');
-              const reqs = getOrderBillRequirements(ord, menu);
-              if (reqs.hasFood) await markBillPrinted(ord.id, 'com');
-              if (reqs.hasDrink) await markBillPrinted(ord.id, 'nuoc');
-            }
-          } catch (err) {
-            console.warn('[Batch Print Fallback] markBillPrinted notice:', err);
-          }
-          await onRefresh();
-          let expectedTotal = 0;
-          for (const ord of batchOrders) {
-            const reqs = getOrderBillRequirements(ord, menu);
-            expectedTotal += 1 + (reqs.hasFood ? 1 : 0) + (reqs.hasDrink ? 1 : 0);
-          }
-          setPrintSuccessInfo({
-            orderCode: `${batchOrders.length} đơn hàng`,
-            printedCount: expectedTotal,
-            message: `Đã in thành công ${expectedTotal} phiếu cho ${batchOrders.length} đơn hàng`,
-          });
-        };
-        window.addEventListener('afterprint', handleAfterPrint, { once: true });
-        window.print();
+        triggerBatchFallbackPrint();
         return;
       }
 
@@ -1089,7 +1223,8 @@ export function PortalDashboard({
         });
       }
     } catch (err) {
-      window.print();
+      console.warn('[Batch Print Error] Fallback to window.print():', err);
+      triggerBatchFallbackPrint();
     } finally {
       setIsPrinting(false);
     }
@@ -1723,13 +1858,47 @@ export function PortalDashboard({
         // Tự động in bill nếu chế độ Auto-Print đang bật
         const currentAutoCfg = getCustomAutoPrintConfig();
         if (currentAutoCfg.enabled && !printedOrderIdsRef.current.has(order.id)) {
-          printedOrderIdsRef.current.add(order.id);
-          fetchOrderWithItems(order.id, 2, 300).then((orderToPrint) => {
-            const finalOrder = orderToPrint || order;
-            if (finalOrder && finalOrder.items && finalOrder.items.length > 0) {
-              printOrderToAllPrinters(finalOrder, menu, printerConfig, undefined, receiptPaperSize).catch(console.error);
-            }
-          }).catch(console.error);
+          const currPrinters = getCustomPrinterConfig();
+          const hasConfiguredPrinter = Boolean(
+            currPrinters.tongPrinterName?.trim() ||
+            currPrinters.comPrinterName?.trim() ||
+            currPrinters.nuocPrinterName?.trim()
+          );
+          if (hasConfiguredPrinter) {
+            printedOrderIdsRef.current.add(order.id);
+            fetchOrderWithItems(order.id, 2, 300)
+              .then(async (orderToPrint) => {
+                const finalOrder = orderToPrint || order;
+                if (!finalOrder || !finalOrder.items || finalOrder.items.length === 0) {
+                  printedOrderIdsRef.current.delete(order.id);
+                  return;
+                }
+                const printRes = await printOrderToAllPrinters(
+                  finalOrder,
+                  menu,
+                  currPrinters,
+                  undefined,
+                  receiptPaperSize
+                );
+                if (printRes.success) {
+                  await onRefresh();
+                } else {
+                  printedOrderIdsRef.current.delete(order.id);
+                  setMsg({
+                    type: 'err',
+                    text: `[Tự động in POS] Đơn khách lẻ ${finalOrder.orderCode}: ${printRes.errorMessage || 'Chưa mở QZ Tray hoặc lỗi máy in.'}`,
+                  });
+                }
+              })
+              .catch((printErr) => {
+                console.error('[Auto-Print Guest Order Error]:', printErr);
+                printedOrderIdsRef.current.delete(order.id);
+                setMsg({
+                  type: 'err',
+                  text: `[Tự động in POS] Lỗi khi tự động in đơn ${order.orderCode}: ${printErr?.message || 'Không xác định'}`,
+                });
+              });
+          }
         }
       } else {
         setMsg({ type: 'err', text: res.error || 'Không thể xác nhận thanh toán.' });
@@ -2471,7 +2640,7 @@ export function PortalDashboard({
 
             {tab === 'kitchen' && (
               <button
-                onClick={() => window.print()}
+                onClick={handlePrintKitchenSummary}
                 className="px-3.5 py-2 bg-orange-50 hover:bg-orange-100 text-orange-700 text-xs font-bold rounded-xl border border-orange-200 flex items-center gap-1.5 transition cursor-pointer shadow-2xs min-h-[40px]"
                 title="In bảng danh sách món cần nấu cho nhà bếp"
               >
@@ -2687,7 +2856,7 @@ export function PortalDashboard({
                   </div>
                   <div className="flex items-center gap-2 flex-wrap">
                     <button
-                      onClick={() => exportOrdersToExcel(sortedOverviewOrders, 'Don_hang_moi_nhan')}
+                      onClick={() => exportOrdersToExcel(sortedOverviewOrders, 'Don_hang_moi_nhan', users, menu)}
                       disabled={sortedOverviewOrders.length === 0}
                       className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs transition disabled:opacity-50 disabled:cursor-not-allowed min-h-[34px]"
                       title="Xuất các dữ liệu của Đơn hàng mới nhận ra Excel (.xlsx)"
@@ -3408,7 +3577,7 @@ export function PortalDashboard({
                     </div>
 
                     <button
-                      onClick={() => exportOrdersToExcel(filteredOrders)}
+                      onClick={() => exportOrdersToExcel(filteredOrders, undefined, users, menu)}
                       className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer shadow-xs min-h-[40px] whitespace-nowrap transition"
                       title="Xuất danh sách đơn hàng đã lọc ra file Excel (.xlsx) bao gồm cả cột Ghi chú"
                     >
@@ -3487,6 +3656,27 @@ export function PortalDashboard({
                       <ChefHat className="w-4 h-4 text-indigo-600" />
                       <span>Chọn & In Đơn Bếp ({orders.filter(o => o.status === 'confirmed' || o.status === 'preparing').length})</span>
                     </button>
+
+                    {filteredOrders.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const targetOrders =
+                            selectedOrderIds.length > 0
+                              ? orders.filter((o) => selectedOrderIds.includes(o.id))
+                              : filteredOrders;
+                          if (targetOrders.length === 0) return;
+                          setConsolidatedPrintOrders(targetOrders);
+                        }}
+                        className="px-3.5 py-1.5 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-xl shadow-xs transition cursor-pointer flex items-center gap-1.5 min-h-[36px]"
+                        title="Gộp các đơn đã chọn (hoặc toàn bộ đơn đang lọc) thành 2 Bill Tổng riêng: Quầy Bếp (món ăn) và Quầy Bar (món nước), tự động tách món combo"
+                      >
+                        <UtensilsCrossed className="w-4 h-4" />
+                        <span>
+                          In Bill Tổng Bếp / Bar ({selectedOrderIds.length > 0 ? selectedOrderIds.length : filteredOrders.length} đơn)
+                        </span>
+                      </button>
+                    )}
 
                     {selectedOrderIds.length > 0 && (
                       <>
@@ -3849,7 +4039,7 @@ export function PortalDashboard({
                       </button>
 
                       <button
-                        onClick={() => window.print()}
+                        onClick={handlePrintKitchenSummary}
                         className="px-3.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold border border-slate-200 transition cursor-pointer flex items-center gap-1.5 min-h-[38px] shadow-2xs"
                         title="In bảng thống kê món cần nấu cho nhà bếp"
                       >
@@ -7538,6 +7728,218 @@ export function PortalDashboard({
           );
         })()}
 
+      {/* ================= MODAL: CONSOLIDATED KITCHEN & BAR SUMMARY BILLS ================= */}
+      {consolidatedPrintOrders && consolidatedSummary && (() => {
+        const availableTickets: ConsolidatedSummaryTicket[] = [
+          ...(consolidatedSummary.kitchenTicket ? [consolidatedSummary.kitchenTicket] : []),
+          ...(consolidatedSummary.barTicket ? [consolidatedSummary.barTicket] : []),
+        ];
+
+        const renderPreviewCard = (ticket: ConsolidatedSummaryTicket | null, kind: 'kitchen' | 'bar') => {
+          const isKitchen = kind === 'kitchen';
+          return (
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-xs flex flex-col overflow-hidden">
+              <div
+                className={`px-4 py-3 border-b flex items-center justify-between gap-2 ${
+                  isKitchen
+                    ? 'bg-amber-50/90 border-amber-200 text-amber-900'
+                    : 'bg-cyan-50/90 border-cyan-200 text-cyan-900'
+                }`}
+              >
+                <div>
+                  <h4 className="text-xs font-extrabold uppercase tracking-wider flex items-center gap-1.5">
+                    <span>{isKitchen ? '🍲' : '🥤'}</span>
+                    <span>{isKitchen ? 'Bill Tổng Quầy Bếp (Món ăn)' : 'Bill Tổng Quầy Bar (Món nước)'}</span>
+                  </h4>
+                  {ticket && (
+                    <p className="text-[11px] opacity-80 mt-0.5">
+                      {ticket.items.length} loại · <strong>{ticket.totalQuantity} phần</strong> ({ticket.orderCount} đơn)
+                    </p>
+                  )}
+                </div>
+                {ticket && (
+                  <button
+                    type="button"
+                    disabled={isPrinting}
+                    onClick={() => handlePrintConsolidatedTickets([ticket], false)}
+                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition flex items-center gap-1 cursor-pointer shadow-2xs ${
+                      isKitchen
+                        ? 'bg-amber-600 hover:bg-amber-700 text-white'
+                        : 'bg-cyan-600 hover:bg-cyan-700 text-white'
+                    }`}
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    <span>{isKitchen ? 'In Bill Bếp' : 'In Bill Bar'}</span>
+                  </button>
+                )}
+              </div>
+
+              {!ticket ? (
+                <div className="p-8 text-center text-xs text-slate-400">
+                  Không có {isKitchen ? 'món ăn' : 'món nước'} nào trong các đơn đã chọn.
+                </div>
+              ) : (
+                <div className="p-4 flex-1 space-y-2.5 bg-slate-50/40">
+                  <div className="bg-white p-4 rounded-xl border border-dashed border-slate-300 font-sans text-slate-900 text-xs space-y-2">
+                    <div className="text-center pb-2 border-b border-dashed border-slate-300">
+                      <p className="font-extrabold text-sm uppercase">CƠM NGON SIBA</p>
+                      <p
+                        className={`inline-block mt-1 px-2 py-0.5 text-[11px] font-black uppercase border border-dashed rounded ${
+                          isKitchen
+                            ? 'text-amber-800 border-amber-500 bg-amber-50'
+                            : 'text-cyan-800 border-cyan-500 bg-cyan-50'
+                        }`}
+                      >
+                        {isKitchen ? 'BILL TỔNG QUẦY BẾP' : 'BILL TỔNG QUẦY BAR'}
+                      </p>
+                      <p className="text-[10px] text-slate-500 mt-1">
+                        Ngày: <strong>{ticket.dateRangeLabel}</strong> · Gộp {ticket.orderCount} đơn
+                      </p>
+                    </div>
+
+                    <div className="flex justify-between text-[11px] text-slate-600 pb-1.5 border-b border-dashed border-slate-300">
+                      <span>Tại quầy: <strong className="font-mono text-slate-900">{ticket.totalDineInQty}</strong></span>
+                      <span>Giao phòng: <strong className="font-mono text-slate-900">{ticket.totalRoomDeliveryQty}</strong></span>
+                    </div>
+
+                    <div className="space-y-2">
+                      {ticket.items.map((it, idx) => (
+                        <div key={`${it.name}-${idx}`} className="pb-1.5 border-b border-dotted border-slate-200 last:border-b-0 last:pb-0">
+                          <div className="flex items-start justify-between gap-2">
+                            <span className="font-bold text-slate-900 leading-snug">
+                              {idx + 1}. {it.name}
+                            </span>
+                            <span className="font-mono font-black text-sm text-slate-900 shrink-0">
+                              x{it.quantity}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[10px] text-slate-500">
+                            {it.dineInQty > 0 && <span>Quầy: {it.dineInQty}</span>}
+                            {it.roomDeliveryQty > 0 && <span>· Giao phòng: {it.roomDeliveryQty}</span>}
+                            {it.fromComboQty > 0 && (
+                              <span className="px-1.5 py-0.2 bg-indigo-50 text-indigo-700 border border-indigo-200 rounded font-semibold">
+                                Tách từ combo: {it.fromComboQty}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="pt-2 border-t border-slate-300 flex items-center justify-between font-extrabold text-xs">
+                      <span>{isKitchen ? 'TỔNG SUẤT BẾP:' : 'TỔNG MÓN BAR:'}</span>
+                      <span className="font-mono text-sm">{ticket.totalQuantity} phần</span>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        };
+
+        return (
+          <div className="no-print fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
+            <div className="bg-white rounded-3xl max-w-4xl w-full max-h-[92vh] overflow-hidden shadow-2xl border border-slate-200 flex flex-col">
+              {/* Header */}
+              <div className="bg-slate-900 text-white px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-amber-500/20 border border-amber-400/30 flex items-center justify-center">
+                    <UtensilsCrossed className="w-5 h-5 text-amber-300" />
+                  </div>
+                  <div>
+                    <h3 className="font-extrabold text-sm">In Bill Tổng Gộp — Quầy Bếp &amp; Quầy Bar</h3>
+                    <p className="text-[11px] text-slate-300">
+                      Gộp {consolidatedSummary.totalOrdersIncluded} đơn hợp lệ
+                      {consolidatedSummary.cancelledSkipped > 0
+                        ? ` (đã bỏ qua ${consolidatedSummary.cancelledSkipped} đơn hủy)`
+                        : ''}
+                      {' · Tự động tách món Combo'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <div className="flex items-center bg-slate-800 rounded-lg p-0.5 border border-slate-700 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setReceiptPaperSize('k80')}
+                      className={`px-2 py-1 rounded-md font-bold cursor-pointer transition ${
+                        receiptPaperSize === 'k80' ? 'bg-indigo-600 text-white' : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      K80
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setReceiptPaperSize('k58')}
+                      className={`px-2 py-1 rounded-md font-bold cursor-pointer transition ${
+                        receiptPaperSize === 'k58' ? 'bg-indigo-600 text-white' : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      K58
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setConsolidatedPrintOrders(null)}
+                    className="p-1.5 text-slate-400 hover:text-white rounded-lg cursor-pointer"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Info banner */}
+              <div className="px-5 py-2.5 bg-amber-50/70 border-b border-amber-100 text-[11px] text-amber-900 flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  Hệ thống tự động tách các món Combo (VD: <strong>Bánh canh trộn + Trà dâu</strong>) để gộp riêng món ăn về <strong>Bill Quầy Bếp</strong> và đồ uống về <strong>Bill Quầy Bar</strong>.
+                </span>
+              </div>
+
+              {/* 2-column Bill Preview */}
+              <div className="p-4 sm:p-5 bg-slate-100/70 overflow-y-auto flex-1 grid grid-cols-1 md:grid-cols-2 gap-4">
+                {renderPreviewCard(consolidatedSummary.kitchenTicket, 'kitchen')}
+                {renderPreviewCard(consolidatedSummary.barTicket, 'bar')}
+              </div>
+
+              {/* Footer */}
+              <div className="p-4 bg-white border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                <div className="text-xs text-slate-600">
+                  Tổng cộng: <strong className="text-slate-900">{availableTickets.length} phiếu tổng</strong> (mỗi quầy 1 bill riêng)
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setConsolidatedPrintOrders(null)}
+                    className="px-4 py-2.5 text-slate-600 hover:text-slate-900 font-semibold text-xs rounded-xl hover:bg-slate-100 cursor-pointer min-h-[42px]"
+                  >
+                    Đóng
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isPrinting || availableTickets.length === 0}
+                    onClick={() => handlePrintConsolidatedTickets(availableTickets, true)}
+                    className="px-5 py-2.5 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white font-bold text-xs rounded-xl shadow-md shadow-amber-600/20 flex items-center gap-2 cursor-pointer min-h-[42px]"
+                  >
+                    {isPrinting ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Printer className="w-4 h-4" />
+                    )}
+                    <span>
+                      {availableTickets.length === 2
+                        ? 'In Cả 2 Bill Tổng (Bếp & Bar)'
+                        : `In ${availableTickets.length} Bill Tổng`}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* ================= MODAL XÁC NHẬN IN THÀNH CÔNG ================= */}
       {printSuccessInfo && (
         <div
@@ -7658,10 +8060,11 @@ export function PortalDashboard({
                 const effectiveTickets = printerConfig.splitBillsEnabled || previewTicketTab !== 'all'
                   ? allPossible
                   : [allPossible[0]];
-                const ticketsToPrint =
-                  previewTicketTab === 'all'
-                    ? effectiveTickets
-                    : allPossible.filter((t) => t.ticketType === previewTicketTab);
+                const ticketsToPrint = fallbackSpecificTicket
+                  ? [fallbackSpecificTicket]
+                  : previewTicketTab === 'all'
+                  ? effectiveTickets
+                  : allPossible.filter((t) => t.ticketType === previewTicketTab);
                 const orderOwner = users.find((u) => u.id === printReceiptOrder.userId);
                 const walletBalanceAfter = orderOwner?.walletBalance;
                 return ticketsToPrint.map((t, idx) => (
@@ -7684,7 +8087,7 @@ export function PortalDashboard({
               displayedBatchOrders &&
               (() => {
                 const allTickets = displayedBatchOrders.flatMap((ord) =>
-                  getOrderTickets(ord, menu)
+                  getOrderTickets(ord, menu, printerConfig.splitBillsEnabled)
                 );
                 return allTickets.map((t, idx) => {
                   const orderOwner = users.find((u) => u.id === t.order.userId);
@@ -7705,6 +8108,128 @@ export function PortalDashboard({
                   );
                 });
               })()}
+            {!printReceiptOrder &&
+              (!displayedBatchOrders || displayedBatchOrders.length === 0) &&
+              consolidatedFallbackTickets &&
+              consolidatedFallbackTickets.length > 0 &&
+              consolidatedFallbackTickets.map((ticket, tIdx) => (
+                <div
+                  key={`consolidated-${ticket.type}-${tIdx}`}
+                  className={`pos-receipt-ticket ${receiptPaperSize === 'k58' ? 'pos-k58' : 'pos-k80'} ${
+                    tIdx === consolidatedFallbackTickets.length - 1 ? 'is-last' : ''
+                  }`}
+                >
+                  <div className="text-center pb-2 border-b border-dashed border-black space-y-1">
+                    <h4 className="font-extrabold text-sm uppercase tracking-wider">
+                      {ticket.title || 'CƠM NGON SIBA'}
+                    </h4>
+                    <p className="text-xs font-black uppercase border border-black py-0.5 px-2 inline-block">
+                      {ticket.type === 'kitchen' ? 'BILL TỔNG QUẦY BẾP' : 'BILL TỔNG QUẦY BAR'}
+                    </p>
+                    <p className="text-[10px]">
+                      {ticket.type === 'kitchen' ? '(MÓN CƠM · BÚN · PHỞ · MÓN ĂN)' : '(MÓN NƯỚC · TRÀ · GIẢI KHÁT)'}
+                    </p>
+                  </div>
+                  <div className="py-2 border-b border-dashed border-black text-[11px] space-y-0.5">
+                    <div className="flex justify-between">
+                      <span>Ngày suất ăn:</span>
+                      <strong className="font-mono">{ticket.dateRangeLabel}</strong>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Giờ in tổng:</span>
+                      <span className="font-mono">
+                        {new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}{' '}
+                        {new Date().toLocaleDateString('vi-VN')}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Số đơn gộp:</span>
+                      <strong className="font-mono">{ticket.orderCount} đơn</strong>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Tại quầy / Giao phòng:</span>
+                      <strong className="font-mono">
+                        {ticket.totalDineInQty} / {ticket.totalRoomDeliveryQty}
+                      </strong>
+                    </div>
+                  </div>
+                  <div className="py-2 space-y-1.5 text-[11px]">
+                    {ticket.items.map((dish, idx) => (
+                      <div key={`${dish.name}-${idx}`} className="pb-1 border-b border-dotted border-black">
+                        <div className="flex justify-between gap-2">
+                          <span className="font-bold">
+                            {idx + 1}. {dish.name}
+                          </span>
+                          <strong className="font-mono text-xs shrink-0">x{dish.quantity}</strong>
+                        </div>
+                        <div className="text-[10px] flex flex-wrap gap-2">
+                          {dish.dineInQty > 0 && <span>Quầy: {dish.dineInQty}</span>}
+                          {dish.roomDeliveryQty > 0 && <span>Giao phòng: {dish.roomDeliveryQty}</span>}
+                          {dish.fromComboQty > 0 && <span>(Tách combo: {dish.fromComboQty})</span>}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="pt-2 border-t border-black flex justify-between text-xs font-extrabold">
+                    <span>{ticket.type === 'kitchen' ? 'TỔNG SUẤT BẾP:' : 'TỔNG MÓN BAR:'}</span>
+                    <strong className="font-mono">{ticket.totalQuantity} phần</strong>
+                  </div>
+                  <p className="text-center text-[10px] mt-2">--- HẾT BILL TỔNG ---</p>
+                </div>
+              ))}
+            {!printReceiptOrder &&
+              (!displayedBatchOrders || displayedBatchOrders.length === 0) &&
+              (!consolidatedFallbackTickets || consolidatedFallbackTickets.length === 0) &&
+              isPrintingKitchenSummary && (
+                <div className={`pos-receipt-ticket ${receiptPaperSize === 'k58' ? 'pos-k58' : 'pos-k80'} is-last`}>
+                  <div className="text-center pb-2 border-b border-dashed border-black space-y-1">
+                    <h4 className="font-extrabold text-sm uppercase tracking-wider">CƠM NGON SIBA</h4>
+                    <p className="text-xs font-extrabold uppercase">BẢNG TỔNG HỢP BẾP</p>
+                    <p className="text-[10px]">
+                      In lúc: {new Date().toLocaleTimeString('vi-VN')} - {new Date().toLocaleDateString('vi-VN')}
+                    </p>
+                  </div>
+                  <div className="py-2 border-b border-dashed border-black text-[11px] space-y-0.5">
+                    <div className="flex justify-between">
+                      <span>Tổng loại món:</span>
+                      <strong className="font-mono">{kitchenDishSummary.length} món</strong>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Tổng số suất:</span>
+                      <strong className="font-mono">
+                        {kitchenDishSummary.reduce((s, d) => s + d.quantity, 0)} suất
+                      </strong>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Tại Căn tin / Giao phòng:</span>
+                      <strong className="font-mono">
+                        {kitchenDishSummary.reduce((s, d) => s + d.dineInQty, 0)} /{' '}
+                        {kitchenDishSummary.reduce((s, d) => s + d.roomDeliveryQty, 0)}
+                      </strong>
+                    </div>
+                  </div>
+                  <div className="py-2 space-y-1.5 text-[11px]">
+                    {kitchenDishSummary.length === 0 ? (
+                      <p className="text-center italic">Chưa có món cần nấu.</p>
+                    ) : (
+                      kitchenDishSummary.map((dish, idx) => (
+                        <div key={dish.name || idx} className="pb-1 border-b border-dotted border-black">
+                          <div className="flex justify-between gap-2">
+                            <span className="font-bold">
+                              {idx + 1}. {dish.name}
+                            </span>
+                            <strong className="font-mono shrink-0">x{dish.quantity}</strong>
+                          </div>
+                          <div className="text-[10px] flex justify-between">
+                            <span>Tại quầy: {dish.dineInQty}</span>
+                            <span>Giao phòng: {dish.roomDeliveryQty}</span>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
           </div>,
           document.body
         )}

@@ -1,7 +1,13 @@
 // @ts-ignore
 import qz from 'qz-tray';
 import { Order, MenuItem, PrinterConfig, BillType } from '../types';
-import { getOrderTickets, OrderTicket, TicketItem, markBillPrinted } from './canteenApi';
+import {
+  getOrderTickets,
+  OrderTicket,
+  TicketItem,
+  markBillPrinted,
+  type ConsolidatedSummaryTicket,
+} from './canteenApi';
 import { formatVnd } from '../utils/date';
 
 export interface PrintBillResult {
@@ -26,15 +32,74 @@ export interface AvailablePrintersResult {
   error?: string;
 }
 
-// Cấu hình chữ ký bảo mật QZ Tray (bỏ qua xác thực cho kết nối máy POS nội bộ)
+// Cấu hình chữ ký bảo mật QZ Tray (Silent Print không hiện popup xác nhận)
+// - Public Certificate được phục vụ tại /qz-certificate.pem (đã cài override.crt vào QZ Tray)
+// - Signature RSA-SHA512 được ký an toàn qua Vercel API Route /api/qz-sign (dùng QZ_PRIVATE_KEY trên server)
 let securityConfigured = false;
+let cachedQzCertificate: string | null = null;
+
+async function fetchQzCertificate(): Promise<string | undefined> {
+  if (cachedQzCertificate !== null) {
+    return cachedQzCertificate || undefined;
+  }
+  try {
+    const resp = await fetch('/qz-certificate.pem', { cache: 'force-cache' });
+    if (resp.ok) {
+      const text = (await resp.text()).trim();
+      if (text.includes('BEGIN CERTIFICATE')) {
+        cachedQzCertificate = text;
+        return text;
+      }
+    }
+  } catch (err) {
+    console.warn('[qzPrintService] Không tải được /qz-certificate.pem, dùng chế độ dự phòng:', err);
+  }
+  cachedQzCertificate = '';
+  return undefined;
+}
+
 function ensureQzSecurity() {
   if (securityConfigured) return;
   try {
     if (qz && qz.security) {
-      qz.security.setCertificatePromise((resolve: (cert?: any) => void) => resolve());
-      // qz-tray 2.x/2.3.x yêu cầu setSignaturePromise nhận (dataToSign) và trả về một hàm resolver: (resolve, reject) => resolve()
-      qz.security.setSignaturePromise((_dataToSign: any) => (resolve: (sig?: any) => void, _reject?: (err?: any) => void) => resolve());
+      if (typeof qz.security.setSignatureAlgorithm === 'function') {
+        qz.security.setSignatureAlgorithm('SHA512');
+      }
+
+      qz.security.setCertificatePromise((resolve: (cert?: any) => void) => {
+        fetchQzCertificate()
+          .then((cert) => resolve(cert))
+          .catch(() => resolve());
+      });
+
+      // qz-tray 2.x/2.3.x yêu cầu setSignaturePromise nhận (dataToSign) và trả về (resolve, reject)
+      qz.security.setSignaturePromise((dataToSign: string) => {
+        return (resolve: (sig?: any) => void) => {
+          fetch('/api/qz-sign', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ request: dataToSign }),
+          })
+            .then(async (resp) => {
+              if (resp.ok) {
+                const sig = (await resp.text()).trim();
+                if (sig) {
+                  resolve(sig);
+                  return;
+                }
+              }
+              console.warn(
+                `[qzPrintService] /api/qz-sign trả về ${resp.status} — fallback sang chế độ chưa ký (sẽ hiện popup QZ Tray).`
+              );
+              resolve();
+            })
+            .catch((err) => {
+              console.warn('[qzPrintService] Lỗi gọi /api/qz-sign, fallback chưa ký:', err);
+              resolve();
+            });
+        };
+      });
+
       securityConfigured = true;
     }
   } catch (err) {
@@ -1470,5 +1535,520 @@ export async function printSingleTicket(
       error: err?.message || 'Lỗi gửi lệnh in ESC/POS tới máy in.',
     };
   }
+}
+
+// ============================================================
+// IN BILL TỔNG GỘP QUẦY BẾP & QUẦY BAR (CONSOLIDATED SUMMARY)
+// ============================================================
+
+/**
+ * Render Bill Tổng gộp (Quầy Bếp hoặc Quầy Bar) ra ảnh PNG đen trắng 203 DPI
+ * giữ nguyên 100% tiếng Việt có dấu sắc nét cho máy in nhiệt K80 / K58.
+ */
+export function renderConsolidatedTicketToCanvasImage(
+  ticket: ConsolidatedSummaryTicket,
+  paperSize: 'k80' | 'k58' = 'k80',
+  siteName?: string
+): string {
+  if (typeof document === 'undefined') {
+    throw new Error('Canvas rendering requires a browser/DOM environment.');
+  }
+
+  const isK58 = paperSize === 'k58';
+  const width = isK58 ? 384 : 576;
+  const padX = isK58 ? 14 : 22;
+  const contentWidth = width - padX * 2;
+  const s = isK58 ? 0.75 : 1;
+
+  const fontSans = '"Be Vietnam Pro", system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif';
+  const fontMono = '"JetBrains Mono", "SF Pro Text", Consolas, Menlo, monospace';
+
+  const measureCanvas = document.createElement('canvas');
+  measureCanvas.width = width;
+  measureCanvas.height = 4000;
+  const mCtx = measureCanvas.getContext('2d')!;
+
+  function wrap(text: string, maxWidth: number, font: string): string[] {
+    mCtx.font = font;
+    const words = (text || '').trim().split(/\s+/);
+    const lines: string[] = [];
+    let cur = '';
+    for (const w of words) {
+      if (!w) continue;
+      if (mCtx.measureText(w).width > maxWidth) {
+        if (cur) {
+          lines.push(cur);
+          cur = '';
+        }
+        let chunk = '';
+        for (const char of w) {
+          if (mCtx.measureText(chunk + char).width > maxWidth && chunk) {
+            lines.push(chunk);
+            chunk = char;
+          } else {
+            chunk += char;
+          }
+        }
+        if (chunk) cur = chunk;
+        continue;
+      }
+      const test = cur ? `${cur} ${w}` : w;
+      if (mCtx.measureText(test).width > maxWidth && cur) {
+        lines.push(cur);
+        cur = w;
+      } else {
+        cur = test;
+      }
+    }
+    if (cur) lines.push(cur);
+    return lines.length > 0 ? lines : [''];
+  }
+
+  type DrawCmd = (c: CanvasRenderingContext2D) => void;
+  const drawList: DrawCmd[] = [];
+  let y = 16 * s;
+
+  function addDashedLine() {
+    y += 10 * s;
+    const lineY = y;
+    drawList.push((c) => {
+      c.save();
+      c.beginPath();
+      c.setLineDash([6 * s, 4 * s]);
+      c.moveTo(padX, lineY);
+      c.lineTo(width - padX, lineY);
+      c.strokeStyle = '#000000';
+      c.lineWidth = 1.5;
+      c.stroke();
+      c.restore();
+    });
+    y += 12 * s;
+  }
+
+  function addSolidLine(lineWidth = 1.5) {
+    y += 8 * s;
+    const lineY = y;
+    drawList.push((c) => {
+      c.beginPath();
+      c.setLineDash([]);
+      c.moveTo(padX, lineY);
+      c.lineTo(width - padX, lineY);
+      c.strokeStyle = '#000000';
+      c.lineWidth = lineWidth;
+      c.stroke();
+    });
+    y += 10 * s;
+  }
+
+  function addCenteredText(text: string, fontSize: number, weight = '800', extraGap = 4) {
+    const font = `${weight} ${Math.round(fontSize * s)}px ${fontSans}`;
+    const lines = wrap(text, contentWidth, font);
+    const lineHeight = Math.round(fontSize * s * 1.28);
+    for (const line of lines) {
+      y += lineHeight;
+      const drawY = y;
+      drawList.push((c) => {
+        c.font = font;
+        c.fillStyle = '#000000';
+        c.textAlign = 'center';
+        c.fillText(line, width / 2, drawY);
+      });
+    }
+    y += extraGap * s;
+  }
+
+  function addBoxedHeader(text: string, fontSize: number) {
+    const font = `900 ${Math.round(fontSize * s)}px ${fontSans}`;
+    const lines = wrap(text, contentWidth - 20 * s, font);
+    const lineHeight = Math.round(fontSize * s * 1.3);
+    const boxPadY = 8 * s;
+    const boxHeight = lines.length * lineHeight + boxPadY * 2;
+    const boxY = y + 4 * s;
+
+    drawList.push((c) => {
+      c.save();
+      c.strokeStyle = '#000000';
+      c.lineWidth = 2.5;
+      c.setLineDash([]);
+      c.strokeRect(padX, boxY, contentWidth, boxHeight);
+      c.font = font;
+      c.fillStyle = '#000000';
+      c.textAlign = 'center';
+      lines.forEach((line, idx) => {
+        c.fillText(line, width / 2, boxY + boxPadY + (idx + 1) * lineHeight - 4 * s);
+      });
+      c.restore();
+    });
+
+    y = boxY + boxHeight + 8 * s;
+  }
+
+  function addInfoRow(label: string, value: string, boldValue = true) {
+    const labelFont = `600 ${Math.round(19 * s)}px ${fontSans}`;
+    const valFont = `${boldValue ? '800' : '600'} ${Math.round(19 * s)}px ${fontMono}`;
+    const lineHeight = Math.round(25 * s);
+    y += lineHeight;
+    const drawY = y;
+    drawList.push((c) => {
+      c.fillStyle = '#000000';
+      c.font = labelFont;
+      c.textAlign = 'left';
+      c.fillText(label, padX, drawY);
+      c.font = valFont;
+      c.textAlign = 'right';
+      c.fillText(value, width - padX, drawY);
+    });
+  }
+
+  const now = new Date();
+  const printTimeStr = `${now.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })} ${now.toLocaleDateString('vi-VN')}`;
+
+  // Header
+  addCenteredText(ticket.title || 'CƠM NGON SIBA', 28, '900', 4);
+  addBoxedHeader(
+    ticket.type === 'kitchen' ? 'BILL TỔNG QUẦY BẾP' : 'BILL TỔNG QUẦY BAR',
+    24
+  );
+  addCenteredText(
+    ticket.type === 'kitchen' ? '(MÓN CƠM · BÚN · PHỞ · MÓN ĂN)' : '(MÓN NƯỚC · TRÀ · CÀ PHÊ · GIẢI KHÁT)',
+    16,
+    '700',
+    2
+  );
+  if (siteName) {
+    addCenteredText(`Cơ sở: ${siteName}`, 17, '700', 2);
+  }
+
+  addDashedLine();
+  addInfoRow('Ngày suất ăn:', ticket.dateRangeLabel, true);
+  addInfoRow('Giờ in tổng:', printTimeStr, false);
+  addInfoRow('Số đơn gộp:', `${ticket.orderCount} đơn`, true);
+  addInfoRow('Tổng số món:', `${ticket.items.length} loại · ${ticket.totalQuantity} phần`, true);
+  addInfoRow('Tại quầy / Giao phòng:', `${ticket.totalDineInQty} / ${ticket.totalRoomDeliveryQty}`, true);
+  addSolidLine(2);
+
+  // Table header
+  const colHdrY = y + Math.round(22 * s);
+  drawList.push((c) => {
+    c.fillStyle = '#000000';
+    c.font = `800 ${Math.round(18 * s)}px ${fontSans}`;
+    c.textAlign = 'left';
+    c.fillText('TÊN MÓN', padX, colHdrY);
+    c.textAlign = 'right';
+    c.fillText('SL', width - padX, colHdrY);
+  });
+  y = colHdrY + 6 * s;
+  addSolidLine(1.5);
+
+  // Items
+  const qtyColWidth = 86 * s;
+  const nameColWidth = contentWidth - qtyColWidth - 8 * s;
+
+  ticket.items.forEach((item, idx) => {
+    const nameFont = `800 ${Math.round(21 * s)}px ${fontSans}`;
+    const qtyFont = `900 ${Math.round(24 * s)}px ${fontMono}`;
+    const subFont = `600 ${Math.round(16 * s)}px ${fontSans}`;
+
+    const nameLines = wrap(`${idx + 1}. ${item.name}`, nameColWidth, nameFont);
+    const lineHeight = Math.round(27 * s);
+
+    nameLines.forEach((line, lIdx) => {
+      y += lineHeight;
+      const drawY = y;
+      drawList.push((c) => {
+        c.fillStyle = '#000000';
+        c.font = nameFont;
+        c.textAlign = 'left';
+        c.fillText(line, padX, drawY);
+        if (lIdx === 0) {
+          c.font = qtyFont;
+          c.textAlign = 'right';
+          c.fillText(`x${item.quantity}`, width - padX, drawY);
+        }
+      });
+    });
+
+    // Sub-details: Tại quầy / Giao phòng / tách combo
+    const subParts: string[] = [];
+    if (item.dineInQty > 0) subParts.push(`Quầy: ${item.dineInQty}`);
+    if (item.roomDeliveryQty > 0) subParts.push(`Phòng: ${item.roomDeliveryQty}`);
+    if (item.fromComboQty > 0) subParts.push(`Tách combo: ${item.fromComboQty}`);
+    if (subParts.length > 0) {
+      const subText = `   (${subParts.join(' · ')})`;
+      y += Math.round(20 * s);
+      const drawY = y;
+      drawList.push((c) => {
+        c.fillStyle = '#000000';
+        c.font = subFont;
+        c.textAlign = 'left';
+        c.fillText(subText, padX, drawY);
+      });
+    }
+
+    if (idx < ticket.items.length - 1) {
+      y += 6 * s;
+      const sepY = y;
+      drawList.push((c) => {
+        c.save();
+        c.beginPath();
+        c.setLineDash([3 * s, 3 * s]);
+        c.moveTo(padX, sepY);
+        c.lineTo(width - padX, sepY);
+        c.strokeStyle = '#000000';
+        c.lineWidth = 1;
+        c.stroke();
+        c.restore();
+      });
+      y += 4 * s;
+    }
+  });
+
+  addSolidLine(2);
+  addInfoRow(
+    ticket.type === 'kitchen' ? 'TỔNG SUẤT BẾP:' : 'TỔNG LY/MÓN BAR:',
+    `${ticket.totalQuantity}`,
+    true
+  );
+  addDashedLine();
+  addCenteredText('--- HẾT BILL TỔNG ---', 16, '700', 10);
+
+  const finalHeight = Math.ceil(y + 20 * s);
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = finalHeight;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, width, finalHeight);
+  drawList.forEach((cmd) => cmd(ctx));
+
+  return canvas.toDataURL('image/png');
+}
+
+/**
+ * Tạo lệnh ESC/POS text không dấu dự phòng cho Bill Tổng Quầy Bếp / Quầy Bar
+ */
+export function buildConsolidatedEscPosCommands(
+  ticket: ConsolidatedSummaryTicket,
+  lineWidth = 40,
+  siteName?: string
+): string {
+  const sep = '-'.repeat(lineWidth) + '\n';
+  const now = new Date();
+  const printTimeStr = `${now.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })} ${now.toLocaleDateString('vi-VN')}`;
+
+  let buf = '';
+  buf += CMD.INIT;
+  buf += CMD.ALIGN_CENTER;
+  buf += CMD.BOLD_ON + CMD.TEXT_LARGE;
+  buf += `${removeVietnameseTones(ticket.title || 'COM NGON SIBA')}\n`;
+  buf += CMD.TEXT_NORMAL + CMD.BOLD_OFF;
+  buf += sep;
+  buf += CMD.BOLD_ON + CMD.TEXT_DOUBLE_HEIGHT;
+  buf += `${ticket.type === 'kitchen' ? 'BILL TONG QUAY BEP' : 'BILL TONG QUAY BAR'}\n`;
+  buf += CMD.TEXT_NORMAL + CMD.BOLD_OFF;
+  if (siteName) {
+    buf += `Co so: ${removeVietnameseTones(siteName)}\n`;
+  }
+  buf += sep;
+  buf += CMD.ALIGN_LEFT;
+  buf += `Ngay: ${ticket.dateRangeLabel}\n`;
+  buf += `In luc: ${printTimeStr}\n`;
+  buf += `So don gop: ${ticket.orderCount} don\n`;
+  buf += `Tong: ${ticket.items.length} loai | ${ticket.totalQuantity} phan\n`;
+  buf += `Quay: ${ticket.totalDineInQty} | Giao phong: ${ticket.totalRoomDeliveryQty}\n`;
+  buf += sep;
+
+  ticket.items.forEach((it, idx) => {
+    const cleanName = removeVietnameseTones(`${idx + 1}. ${it.name}`);
+    const qtyStr = `x${it.quantity}`;
+    const pad = Math.max(1, lineWidth - cleanName.length - qtyStr.length);
+    buf += CMD.BOLD_ON + `${cleanName}${' '.repeat(pad)}${qtyStr}\n` + CMD.BOLD_OFF;
+    const subParts: string[] = [];
+    if (it.dineInQty > 0) subParts.push(`Quay:${it.dineInQty}`);
+    if (it.roomDeliveryQty > 0) subParts.push(`Phong:${it.roomDeliveryQty}`);
+    if (it.fromComboQty > 0) subParts.push(`Combo:${it.fromComboQty}`);
+    if (subParts.length > 0) {
+      buf += `   (${subParts.join(' | ')})\n`;
+    }
+  });
+
+  buf += sep;
+  buf += CMD.BOLD_ON + CMD.TEXT_DOUBLE_HEIGHT;
+  buf += `TONG CONG: ${ticket.totalQuantity} PHAN\n`;
+  buf += CMD.TEXT_NORMAL + CMD.BOLD_OFF;
+  buf += CMD.ALIGN_CENTER;
+  buf += '--- HET BILL TONG ---\n';
+  buf += ESC_POS_FEED_AND_CUT;
+  return buf;
+}
+
+/**
+ * In 1 Bill Tổng (Quầy Bếp hoặc Quầy Bar) tới 1 máy in cụ thể qua QZ Tray
+ */
+export async function printConsolidatedTicketToPrinter(
+  printerName: string,
+  ticket: ConsolidatedSummaryTicket,
+  paperSize: 'k80' | 'k58' = 'k80',
+  siteName?: string
+): Promise<PrintBillResult> {
+  const cleanPrinter = printerName.trim();
+  const billType: BillType = ticket.type === 'kitchen' ? 'com' : 'nuoc';
+  const ticketType: 'food' | 'drink' = ticket.type === 'kitchen' ? 'food' : 'drink';
+  const ticketTitle = ticket.subtitle;
+
+  let dataUrl = '';
+  try {
+    dataUrl = renderConsolidatedTicketToCanvasImage(ticket, paperSize, siteName);
+  } catch (e) {
+    console.warn('[printConsolidatedTicketToPrinter] Canvas render error:', e);
+  }
+
+  if (dataUrl) {
+    try {
+      const rawConfig = qz.configs.create(cleanPrinter, { encoding: 'UTF-8' });
+      await qz.print(rawConfig, [
+        {
+          type: 'raw',
+          format: 'image',
+          flavor: 'base64',
+          data: dataUrl,
+          options: { language: 'ESCPOS', dotDensity: 'double' },
+        },
+        {
+          type: 'raw',
+          format: 'command',
+          flavor: 'plain',
+          data: ESC_POS_FEED_AND_CUT,
+          options: { encoding: 'UTF-8' },
+        },
+      ]);
+      return { printerName: cleanPrinter, ticketType, billType, ticketTitle, success: true };
+    } catch (rawErr) {
+      console.warn('[printConsolidatedTicketToPrinter] Raw image failed, trying pixel image:', rawErr);
+      try {
+        const pixelConfig = qz.configs.create(cleanPrinter, {
+          scaleContent: false,
+          rasterize: true,
+          margins: 0,
+        });
+        await qz.print(pixelConfig, [
+          { type: 'pixel', format: 'image', flavor: 'base64', data: dataUrl },
+        ]);
+        try {
+          const cutConfig = qz.configs.create(cleanPrinter, { encoding: 'UTF-8' });
+          await qz.print(cutConfig, [
+            {
+              type: 'raw',
+              format: 'command',
+              flavor: 'plain',
+              data: ESC_POS_FEED_AND_CUT,
+              options: { encoding: 'UTF-8' },
+            },
+          ]);
+        } catch {}
+        return { printerName: cleanPrinter, ticketType, billType, ticketTitle, success: true };
+      } catch (pixelErr) {
+        console.warn('[printConsolidatedTicketToPrinter] Pixel image failed, fallback text:', pixelErr);
+      }
+    }
+  }
+
+  // Fallback ESC/POS text
+  const escPosData = buildConsolidatedEscPosCommands(ticket, paperSize === 'k58' ? 32 : 40, siteName);
+  const config = qz.configs.create(cleanPrinter, { encoding: 'UTF-8' });
+  await qz.print(config, [
+    {
+      type: 'raw',
+      format: 'command',
+      flavor: 'plain',
+      data: escPosData,
+      options: { encoding: 'UTF-8' },
+    },
+  ]);
+  return { printerName: cleanPrinter, ticketType, billType, ticketTitle, success: true };
+}
+
+/**
+ * In danh sách Bill Tổng (Quầy Bếp & Quầy Bar) qua QZ Tray:
+ * - Bill Tổng Quầy Bếp -> comPrinterName (fallback tongPrinterName)
+ * - Bill Tổng Quầy Bar -> nuocPrinterName (fallback tongPrinterName)
+ */
+export async function printConsolidatedBills(
+  tickets: ConsolidatedSummaryTicket[],
+  printerConfig: PrinterConfig,
+  paperSize: 'k80' | 'k58' = 'k80',
+  siteName?: string
+): Promise<MultiPrinterPrintResult> {
+  if (!tickets || tickets.length === 0) {
+    return { success: false, results: [], hasErrors: false, errorMessage: 'Không có phiếu tổng để in.' };
+  }
+
+  const conn = await connectQz();
+  if (!conn.success) {
+    return {
+      success: false,
+      fallbackNeeded: true,
+      errorMessage: conn.error || 'Không tìm thấy QZ Tray đang chạy trên máy này.',
+      results: [],
+      hasErrors: true,
+    };
+  }
+
+  const results: PrintBillResult[] = [];
+  for (let i = 0; i < tickets.length; i++) {
+    const ticket = tickets[i];
+    const targetPrinter =
+      ticket.type === 'kitchen'
+        ? printerConfig.comPrinterName?.trim() || printerConfig.tongPrinterName?.trim() || ''
+        : printerConfig.nuocPrinterName?.trim() || printerConfig.tongPrinterName?.trim() || '';
+
+    const billType: BillType = ticket.type === 'kitchen' ? 'com' : 'nuoc';
+    const ticketType: 'food' | 'drink' = ticket.type === 'kitchen' ? 'food' : 'drink';
+
+    if (!targetPrinter) {
+      results.push({
+        printerName: '(Chưa cấu hình)',
+        ticketType,
+        billType,
+        ticketTitle: ticket.subtitle,
+        success: false,
+        error: `Chưa cấu hình máy in cho ${ticket.subtitle}`,
+      });
+      continue;
+    }
+
+    try {
+      const res = await printConsolidatedTicketToPrinter(targetPrinter, ticket, paperSize, siteName);
+      results.push(res);
+      if (i < tickets.length - 1) {
+        await new Promise((resolve) => setTimeout(resolve, 600));
+      }
+    } catch (err: any) {
+      results.push({
+        printerName: targetPrinter,
+        ticketType,
+        billType,
+        ticketTitle: ticket.subtitle,
+        success: false,
+        error: err?.message || 'Lỗi gửi lệnh in Bill Tổng.',
+      });
+    }
+  }
+
+  const successCount = results.filter((r) => r.success).length;
+  const hasErrors = results.some((r) => !r.success);
+
+  return {
+    success: successCount > 0,
+    hasErrors,
+    results,
+    fallbackNeeded: successCount === 0,
+    errorMessage: hasErrors
+      ? results
+          .filter((r) => !r.success)
+          .map((r) => `${r.ticketTitle} (${r.error})`)
+          .join('; ')
+      : undefined,
+  };
 }
 

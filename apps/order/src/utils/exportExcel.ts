@@ -5,56 +5,147 @@ import { formatVnd, getOrderDisplayItems } from '@canteen/shared';
 /**
  * Xuất danh sách đơn hàng ra file Excel (.xlsx) chuẩn tiếng Việt có dấu
  */
-export function exportOrdersToExcel(orders: Order[], filenamePrefix = 'Danh_sach_don_hang_Com_ngon_Siba'): void {
+export function exportOrdersToExcel(
+  orders: Order[],
+  filenamePrefix = 'Danh_sach_don_hang_Com_ngon_Siba',
+  users: UserProfile[] = [],
+  menu: MenuItem[] = []
+): void {
   if (!orders || orders.length === 0) {
     alert('Không có dữ liệu đơn hàng để xuất Excel.');
     return;
   }
 
+  const userById = new Map<string, UserProfile>();
+  for (const u of users) {
+    if (u.id) userById.set(u.id, u);
+  }
+
+  const statusMap: Record<string, string> = {
+    confirmed: 'Chờ nấu (Đã xác nhận)',
+    preparing: 'Đang nấu / Chuẩn bị',
+    ready: 'Đã sẵn sàng',
+    completed: 'Đã hoàn tất',
+    cancelled: 'Đã hủy',
+  };
+
+  const deliveryMap: Record<string, string> = {
+    dine_in: 'Ăn tại Căn tin',
+    room_delivery: 'Giao tận phòng',
+  };
+
+  const getPaymentLabel = (o: Order): string => {
+    if (o.paymentMethod === 'cash') return 'Tiền mặt';
+    if (o.paymentMethod === 'bank_transfer') return 'Chuyển khoản VietQR';
+    return 'Đã thanh toán qua Ví Căn tin';
+  };
+
+  const getRemainingWalletBalance = (o: Order): number | string => {
+    const isGuest = Boolean(o.isGuest || !o.userId || o.userId.startsWith('guest_'));
+    if (isGuest) return 'Khách lẻ';
+    const matchedUser = userById.get(o.userId);
+    if (!matchedUser) return '';
+    return Number(matchedUser.walletBalance ?? 0);
+  };
+
+  const detailRows: Record<string, string | number>[] = [];
+  let detailStt = 1;
+
   const rows = orders.map((o, idx) => {
-    const items = getOrderDisplayItems(o);
+    const items = getOrderDisplayItems(o, menu);
     const itemsSummary = items
       .map((it) => `${it.quantity}x ${it.name} (${formatVnd(it.price)})`)
       .join(', ');
     const totalDishes = items.reduce((sum, it) => sum + (it.quantity || 1), 0);
+    const createdAtStr = o.createdAt ? new Date(o.createdAt).toLocaleString('vi-VN') : '';
+    const customerName = o.userName || o.guestName || 'Cán bộ';
+    const customerPhone = o.userPhone || o.guestPhone || '';
+    const deliveryLabel = deliveryMap[o.deliveryMethod] || o.deliveryMethod || 'Tại Căn tin';
+    const roomLabel = o.roomNumber || (o.deliveryMethod === 'dine_in' ? 'Tại Căn tin' : '');
+    const statusLabel = statusMap[o.status] || o.status;
+    const paymentLabel = getPaymentLabel(o);
+    const remainingWallet = getRemainingWalletBalance(o);
+    const orderNote = o.note || o.notes || '';
 
-    const statusMap: Record<string, string> = {
-      confirmed: 'Chờ nấu (Đã xác nhận)',
-      preparing: 'Đang nấu / Chuẩn bị',
-      completed: 'Đã hoàn tất',
-      cancelled: 'Đã hủy',
-    };
-
-    const deliveryMap: Record<string, string> = {
-      dine_in: 'Ăn tại Căn tin',
-      room_delivery: 'Giao tận phòng',
-    };
+    // Sheet 2: Tách mỗi món trong đơn thành 1 dòng
+    if (items.length > 0) {
+      items.forEach((it) => {
+        const qty = it.quantity || 1;
+        const unitPrice = it.price || 0;
+        detailRows.push({
+          'STT': detailStt++,
+          'Mã đơn hàng': o.orderCode || o.id,
+          'Thời gian đặt': createdAtStr,
+          'Ngày nhận suất ăn': o.targetDate || '',
+          'Giờ nhận': o.pickupTime || '11:30',
+          'Họ và tên Cán bộ': customerName,
+          'Số điện thoại': customerPhone,
+          'Phòng ban / Đơn vị': o.userDepartment || '',
+          'Hình thức nhận': deliveryLabel,
+          'Phòng nhận hàng': roomLabel,
+          'Tên món ăn': it.name || 'Suất ăn Căn tin',
+          'Danh mục': it.category || '',
+          'Đơn giá (VNĐ)': unitPrice,
+          'Số lượng': qty,
+          'Thành tiền món (VNĐ)': unitPrice * qty,
+          'Tổng tiền đơn (VNĐ)': o.totalAmount,
+          'Số tiền ví còn lại (VNĐ)': remainingWallet,
+          'Trạng thái đơn': statusLabel,
+          'Thanh toán': paymentLabel,
+          'Ghi chú': orderNote,
+        });
+      });
+    } else {
+      detailRows.push({
+        'STT': detailStt++,
+        'Mã đơn hàng': o.orderCode || o.id,
+        'Thời gian đặt': createdAtStr,
+        'Ngày nhận suất ăn': o.targetDate || '',
+        'Giờ nhận': o.pickupTime || '11:30',
+        'Họ và tên Cán bộ': customerName,
+        'Số điện thoại': customerPhone,
+        'Phòng ban / Đơn vị': o.userDepartment || '',
+        'Hình thức nhận': deliveryLabel,
+        'Phòng nhận hàng': roomLabel,
+        'Tên món ăn': 'Suất ăn Căn tin',
+        'Danh mục': '',
+        'Đơn giá (VNĐ)': o.totalAmount || 0,
+        'Số lượng': 1,
+        'Thành tiền món (VNĐ)': o.totalAmount || 0,
+        'Tổng tiền đơn (VNĐ)': o.totalAmount,
+        'Số tiền ví còn lại (VNĐ)': remainingWallet,
+        'Trạng thái đơn': statusLabel,
+        'Thanh toán': paymentLabel,
+        'Ghi chú': orderNote,
+      });
+    }
 
     return {
       'STT': idx + 1,
       'Mã đơn hàng': o.orderCode || o.id,
-      'Thời gian đặt': o.createdAt ? new Date(o.createdAt).toLocaleString('vi-VN') : '',
+      'Thời gian đặt': createdAtStr,
       'Ngày nhận suất ăn': o.targetDate || '',
       'Giờ nhận': o.pickupTime || '11:30',
-      'Họ và tên Cán bộ': o.userName || 'Cán bộ',
-      'Số điện thoại': o.userPhone || '',
+      'Họ và tên Cán bộ': customerName,
+      'Số điện thoại': customerPhone,
       'Phòng ban / Đơn vị': o.userDepartment || '',
-      'Hình thức nhận': deliveryMap[o.deliveryMethod] || o.deliveryMethod || 'Tại Căn tin',
-      'Phòng nhận hàng': o.roomNumber || (o.deliveryMethod === 'dine_in' ? 'Tại Căn tin' : ''),
+      'Hình thức nhận': deliveryLabel,
+      'Phòng nhận hàng': roomLabel,
       'Chi tiết món ăn': itemsSummary,
       'Tổng số suất': totalDishes,
       'Tổng tiền (VNĐ)': o.totalAmount,
-      'Trạng thái đơn': statusMap[o.status] || o.status,
-      'Thanh toán': 'Đã thanh toán qua Ví Căn tin',
+      'Số tiền ví còn lại (VNĐ)': remainingWallet,
+      'Trạng thái đơn': statusLabel,
+      'Thanh toán': paymentLabel,
       'Đơn ngoại lệ': o.isExceptionOrder || o.exceptionTokenUsed ? 'Có (Mã QR ngoại lệ)' : 'Không',
       'Mã QR sử dụng': o.exceptionTokenUsed || '',
-      'Ghi chú': o.note || o.notes || '',
+      'Ghi chú': orderNote,
     };
   });
 
   const worksheet = XLSX.utils.json_to_sheet(rows);
 
-  // Thiết lập độ rộng cột trực quan
+  // Thiết lập độ rộng cột trực quan - Sheet 1: Danh sách đơn hàng
   worksheet['!cols'] = [
     { wch: 6 },  // STT
     { wch: 20 }, // Mã đơn
@@ -69,6 +160,7 @@ export function exportOrdersToExcel(orders: Order[], filenamePrefix = 'Danh_sach
     { wch: 45 }, // Chi tiết món
     { wch: 14 }, // Tổng suất
     { wch: 18 }, // Tổng tiền
+    { wch: 22 }, // Số tiền ví còn lại
     { wch: 22 }, // Trạng thái
     { wch: 25 }, // Thanh toán
     { wch: 22 }, // Ngoại lệ
@@ -76,8 +168,34 @@ export function exportOrdersToExcel(orders: Order[], filenamePrefix = 'Danh_sach
     { wch: 30 }, // Ghi chú
   ];
 
+  // Sheet 2: Chi tiết từng món (tách mỗi món trong đơn là 1 dòng)
+  const detailWorksheet = XLSX.utils.json_to_sheet(detailRows);
+  detailWorksheet['!cols'] = [
+    { wch: 6 },  // STT
+    { wch: 20 }, // Mã đơn hàng
+    { wch: 20 }, // Thời gian đặt
+    { wch: 16 }, // Ngày nhận
+    { wch: 12 }, // Giờ nhận
+    { wch: 25 }, // Họ và tên Cán bộ
+    { wch: 16 }, // SĐT
+    { wch: 22 }, // Phòng ban
+    { wch: 18 }, // Hình thức nhận
+    { wch: 18 }, // Phòng nhận hàng
+    { wch: 30 }, // Tên món ăn
+    { wch: 16 }, // Danh mục
+    { wch: 16 }, // Đơn giá
+    { wch: 10 }, // Số lượng
+    { wch: 20 }, // Thành tiền món
+    { wch: 20 }, // Tổng tiền đơn
+    { wch: 22 }, // Số tiền ví còn lại
+    { wch: 22 }, // Trạng thái đơn
+    { wch: 25 }, // Thanh toán
+    { wch: 30 }, // Ghi chú
+  ];
+
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, worksheet, 'Danh sách đơn hàng');
+  XLSX.utils.book_append_sheet(workbook, detailWorksheet, 'Chi tiết từng món');
 
   const now = new Date();
   const dateStr = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}_${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}`;

@@ -1,0 +1,11 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+.vercel/
+
+# Local env files
+.env.local
+.env.*.local
+
+# QZ Tray Private Key (KHÔNG commit lên Git — cấu hình qua biến môi trường QZ_PRIVATE_KEY trên Vercel)
+qz-certs/private-key.pem

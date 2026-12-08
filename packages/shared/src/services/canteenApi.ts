@@ -6027,6 +6027,18 @@ export function parseComboItem(name: string): { mainName: string; parts: string[
     }
   }
 
+  // Pattern 3: Món ghép trực tiếp bằng dấu "+": VD "Bánh canh trộn + Trà dâu", "Combo Bánh canh trộn + Trà dâu"
+  if (name.includes('+')) {
+    const cleaned = name.replace(/^combo\s*\d*\s*[:\-–]?\s*/i, '').trim();
+    const parts = cleaned
+      .split(/\s*\+\s*/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (parts.length >= 2) {
+      return { mainName: name.trim(), parts };
+    }
+  }
+
   return null;
 }
 
@@ -6291,6 +6303,195 @@ export function getOrderTickets(
   }
 
   return tickets;
+}
+
+// ============================================================
+// GỘP NHIỀU ĐƠN THÀNH 2 BILL TỔNG RIÊNG: QUẦY BẾP & QUẦY BAR
+// ============================================================
+
+export interface ConsolidatedBillItem {
+  name: string;
+  quantity: number;
+  dineInQty: number;
+  roomDeliveryQty: number;
+  fromComboQty: number;
+}
+
+export interface ConsolidatedSummaryTicket {
+  type: 'kitchen' | 'bar';
+  title: string;
+  subtitle: string;
+  items: ConsolidatedBillItem[];
+  totalQuantity: number;
+  totalDineInQty: number;
+  totalRoomDeliveryQty: number;
+  orderCount: number;
+  orderCodes: string[];
+  dateRangeLabel: string;
+}
+
+export interface ConsolidatedSummaryResult {
+  kitchenTicket: ConsolidatedSummaryTicket | null;
+  barTicket: ConsolidatedSummaryTicket | null;
+  totalOrdersIncluded: number;
+  cancelledSkipped: number;
+}
+
+/**
+ * Tổng hợp nhiều đơn hàng thành 2 Bill Tổng chuyên biệt:
+ * 1. Bill Tổng Quầy Bếp: gom toàn bộ món ăn (cơm, bún, phở, bánh canh...) kể cả phần món ăn tách từ combo.
+ * 2. Bill Tổng Quầy Bar: gom toàn bộ đồ uống / nước giải khát kể cả phần nước tách từ combo (VD: "Bánh canh trộn + Trà dâu").
+ * Tự động bỏ qua đơn đã hủy (status === 'cancelled').
+ */
+export function buildConsolidatedKitchenBarBills(
+  orders: Order[],
+  menuList: MenuItem[] = []
+): ConsolidatedSummaryResult {
+  const kitchenMap = new Map<string, ConsolidatedBillItem>();
+  const barMap = new Map<string, ConsolidatedBillItem>();
+
+  const kitchenOrderCodes = new Set<string>();
+  const barOrderCodes = new Set<string>();
+  const uniqueDates = new Set<string>();
+
+  let totalOrdersIncluded = 0;
+  let cancelledSkipped = 0;
+
+  const upsertItem = (
+    targetMap: Map<string, ConsolidatedBillItem>,
+    name: string,
+    qty: number,
+    isRoomDelivery: boolean,
+    isFromCombo: boolean
+  ) => {
+    const cleanName = name.trim();
+    if (!cleanName || qty <= 0) return;
+    const key = cleanName.toLowerCase();
+    const existing = targetMap.get(key);
+    if (existing) {
+      existing.quantity += qty;
+      if (isRoomDelivery) existing.roomDeliveryQty += qty;
+      else existing.dineInQty += qty;
+      if (isFromCombo) existing.fromComboQty += qty;
+    } else {
+      targetMap.set(key, {
+        name: cleanName,
+        quantity: qty,
+        dineInQty: isRoomDelivery ? 0 : qty,
+        roomDeliveryQty: isRoomDelivery ? qty : 0,
+        fromComboQty: isFromCombo ? qty : 0,
+      });
+    }
+  };
+
+  for (const order of orders) {
+    if (order.status === 'cancelled') {
+      cancelledSkipped++;
+      continue;
+    }
+
+    totalOrdersIncluded++;
+    const orderCode = order.orderCode || order.id;
+    const isRoomDelivery = order.deliveryMethod === 'room_delivery';
+    const targetDate = order.targetDate || (order.createdAt ? order.createdAt.split('T')[0] : '');
+    if (targetDate) uniqueDates.add(targetDate);
+
+    const displayItems = getOrderDisplayItems(order, menuList);
+    for (const it of displayItems) {
+      const baseQty = it.quantity || 1;
+      const combo = parseComboItem(it.name);
+
+      if (combo) {
+        for (const part of combo.parts) {
+          let partQty = baseQty;
+          let partCleanName = part.trim();
+          const partMatch = partCleanName.match(/^(\d+)\s*[xX*]?\s*(.+)$/);
+          if (partMatch) {
+            const mult = parseInt(partMatch[1], 10);
+            if (!isNaN(mult) && mult > 0) {
+              partQty *= mult;
+              partCleanName = partMatch[2].trim();
+            }
+          }
+
+          if (isDrinkItem(partCleanName, undefined, menuList)) {
+            upsertItem(barMap, partCleanName, partQty, isRoomDelivery, true);
+            barOrderCodes.add(orderCode);
+          } else {
+            upsertItem(kitchenMap, partCleanName, partQty, isRoomDelivery, true);
+            kitchenOrderCodes.add(orderCode);
+          }
+        }
+      } else {
+        if (isDrinkItem(it.name, it.category, menuList)) {
+          upsertItem(barMap, it.name, baseQty, isRoomDelivery, false);
+          barOrderCodes.add(orderCode);
+        } else {
+          upsertItem(kitchenMap, it.name, baseQty, isRoomDelivery, false);
+          kitchenOrderCodes.add(orderCode);
+        }
+      }
+    }
+  }
+
+  const formatDateLabel = (iso: string): string => {
+    const parts = iso.split('-');
+    if (parts.length === 3) return `${parts[2]}/${parts[1]}/${parts[0]}`;
+    return iso;
+  };
+
+  const sortedDates = Array.from(uniqueDates).sort();
+  const dateRangeLabel =
+    sortedDates.length === 0
+      ? new Date().toLocaleDateString('vi-VN')
+      : sortedDates.length === 1
+      ? formatDateLabel(sortedDates[0])
+      : `${formatDateLabel(sortedDates[0])} - ${formatDateLabel(sortedDates[sortedDates.length - 1])}`;
+
+  const sortItems = (list: ConsolidatedBillItem[]) =>
+    list.sort((a, b) => b.quantity - a.quantity || a.name.localeCompare(b.name, 'vi'));
+
+  const kitchenItems = sortItems(Array.from(kitchenMap.values()));
+  const barItems = sortItems(Array.from(barMap.values()));
+
+  const kitchenTicket: ConsolidatedSummaryTicket | null =
+    kitchenItems.length > 0
+      ? {
+          type: 'kitchen',
+          title: 'CƠM NGON SIBA',
+          subtitle: 'BILL TỔNG QUẦY BẾP (MÓN ĂN)',
+          items: kitchenItems,
+          totalQuantity: kitchenItems.reduce((sum, it) => sum + it.quantity, 0),
+          totalDineInQty: kitchenItems.reduce((sum, it) => sum + it.dineInQty, 0),
+          totalRoomDeliveryQty: kitchenItems.reduce((sum, it) => sum + it.roomDeliveryQty, 0),
+          orderCount: kitchenOrderCodes.size,
+          orderCodes: Array.from(kitchenOrderCodes),
+          dateRangeLabel,
+        }
+      : null;
+
+  const barTicket: ConsolidatedSummaryTicket | null =
+    barItems.length > 0
+      ? {
+          type: 'bar',
+          title: 'CƠM NGON SIBA',
+          subtitle: 'BILL TỔNG QUẦY BAR (MÓN NƯỚC)',
+          items: barItems,
+          totalQuantity: barItems.reduce((sum, it) => sum + it.quantity, 0),
+          totalDineInQty: barItems.reduce((sum, it) => sum + it.dineInQty, 0),
+          totalRoomDeliveryQty: barItems.reduce((sum, it) => sum + it.roomDeliveryQty, 0),
+          orderCount: barOrderCodes.size,
+          orderCodes: Array.from(barOrderCodes),
+          dateRangeLabel,
+        }
+      : null;
+
+  return {
+    kitchenTicket,
+    barTicket,
+    totalOrdersIncluded,
+    cancelledSkipped,
+  };
 }
 
 // ============================================================
