@@ -6397,92 +6397,117 @@ export function parseComboItem(name: string): { mainName: string; parts: string[
 }
 
 /**
- * Nhận diện món ăn thuộc nhóm đồ uống / tráng miệng hay món cơm / thức ăn chính
+ * Nhận diện món ăn thuộc nhóm đồ uống / Quầy Bar hay món ăn chính / Quầy Bếp
  */
 export function isDrinkItem(name: string, category?: string, menuList: MenuItem[] = []): boolean {
   if (!name) return false;
   const fullMenu = (menuList && menuList.length > 0) ? menuList : getCachedMenu();
+  const nameNorm = name.toLowerCase().trim();
 
-  // 1. Phân loại theo category truyền vào nếu có
-  if (category) {
-    const catLower = category.toLowerCase().trim();
+  // Helper phân loại danh mục: phân biệt rõ "Món nước" (bún/phở/bánh canh -> Bếp) vs "Đồ uống / Nước uống / Giải khát" (Bar)
+  const classifyCategory = (rawCat?: string): 'drink' | 'food' | null => {
+    if (!rawCat) return null;
+    const catLower = rawCat.toLowerCase().trim();
+
+    // Nhóm danh mục MÓN ĂN (Bếp) — kiểm tra "món nước" TRƯỚC để không bị nhầm với "nước uống"
     if (
-      catLower.includes('đồ uống') ||
-      catLower.includes('tráng miệng') ||
-      catLower.includes('nước') ||
-      catLower.includes('drink') ||
-      catLower.includes('beverage')
-    ) {
-      return true;
-    }
-    if (
+      catLower.includes('món nước') ||
+      catLower.includes('mon nuoc') ||
       catLower.includes('cơm') ||
+      catLower.includes('com ') ||
       catLower.includes('bún') ||
       catLower.includes('phở') ||
+      catLower.includes('bánh canh') ||
+      catLower.includes('hủ tiếu') ||
       catLower.includes('chay') ||
       catLower.includes('thức ăn') ||
-      catLower.includes('món ăn')
+      catLower.includes('món ăn') ||
+      catLower.includes('món chính') ||
+      catLower.includes('món thêm') ||
+      catLower.includes('canh')
     ) {
-      return false;
+      return 'food';
     }
-  }
 
-  // 2. Tra cứu trong menu hệ thống theo tên món
-  const nameNorm = name.toLowerCase().trim();
-  const matched = fullMenu.find((m) => m.name.toLowerCase().trim() === nameNorm);
-  if (matched && matched.category) {
-    const catLower = matched.category.toLowerCase().trim();
+    // Nhóm danh mục ĐỒ UỐNG (Bar)
     if (
       catLower.includes('đồ uống') ||
+      catLower.includes('do uong') ||
+      catLower.includes('nước uống') ||
+      catLower.includes('nuoc uong') ||
+      catLower.includes('giải khát') ||
+      catLower.includes('giai khat') ||
       catLower.includes('tráng miệng') ||
-      catLower.includes('nước') ||
+      catLower.includes('trang mieng') ||
+      catLower.includes('quầy bar') ||
+      catLower.includes('bar') ||
+      catLower.includes('cà phê') ||
+      catLower.includes('cafe') ||
+      catLower.includes('coffee') ||
+      catLower.includes('trà sữa') ||
       catLower.includes('drink') ||
       catLower.includes('beverage')
     ) {
-      return true;
+      return 'drink';
     }
-    if (
-      catLower.includes('cơm') ||
-      catLower.includes('bún') ||
-      catLower.includes('phở') ||
-      catLower.includes('chay')
-    ) {
-      return false;
-    }
-  }
 
-  // 2b. Ngoại lệ: Nước lèo, nước sốt, nước mắm, nước canh là món ăn / gia vị, KHÔNG PHẢI ĐỒ UỐNG
+    return null;
+  };
+
+  // 1. Ngoại lệ gia vị/nước dùng: Nước lèo, nước sốt, nước mắm, nước canh -> luôn là món Bếp
   const brothExceptions = [
     'nước lèo', 'nuoc leo', 'nước súp', 'nuoc sup', 'nước mắm', 'nuoc mam',
     'nước sốt', 'nuoc sot', 'nước chấm', 'nuoc cham', 'nước canh', 'nuoc canh',
-    'nước dùng', 'nuoc dung', 'nước tương', 'nuoc tuong'
+    'nước dùng', 'nuoc dung', 'nước tương', 'nuoc tuong',
   ];
   if (brothExceptions.some((b) => nameNorm.includes(b))) {
     return false;
   }
 
-  // 3. Quy tắc ưu tiên món ăn chính (chống nhầm lẫn món ăn như "Gà hấp lá chanh", "Cá sốt chua ngọt")
-  const foodKeywords = [
-    'cơm', 'com', 'bún', 'bun', 'phở', 'pho', 'mì', 'mi', 'hủ tiếu', 'hu tieu',
-    'bánh canh', 'cháo', 'chao', 'xôi', 'xoi', 'nui', 'súp', 'canh', 'lẩu',
-    'bánh mì', 'gà', 'ga', 'heo', 'bò', 'bo', 'cá', 'tôm', 'mực', 'sườn', 'suon', 'chả'
+  // 2. Ưu tiên nhận diện tên MÓN ĂN CHÍNH rõ ràng (chống nhầm khi đặt sai danh mục)
+  const strongDrinkPrefix = [
+    'trà', 'tra ', 'cà phê', 'ca phe', 'cafe', 'coffee',
+    'nước ép', 'nuoc ep', 'nước ngọt', 'nước suối', 'nước mía', 'nước sâm', 'nước sấu', 'nước khoáng', 'nước cam', 'nước chanh', 'nước dừa',
+    'sinh tố', 'sinh to', 'chè', 'che ', 'soda', 'sữa', 'sua ', 'matcha', 'cacao', 'yaourt',
   ];
-  if (foodKeywords.some((kw) => nameNorm.startsWith(kw + ' ') || nameNorm.includes(' ' + kw + ' ') || nameNorm.includes(kw))) {
-    const strongDrinkPrefix = ['trà', 'tra', 'cà phê', 'ca phe', 'cafe', 'coffee', 'nước', 'nuoc', 'sinh tố', 'chè', 'soda'];
-    if (!strongDrinkPrefix.some((dp) => nameNorm.startsWith(dp))) {
-      return false;
+  const startsWithDrink = strongDrinkPrefix.some((dp) => nameNorm.startsWith(dp));
+
+  const foodKeywords = [
+    'cơm', 'com', 'bún', 'bun', 'phở', 'pho', 'mì', 'mi ', 'miến', 'mien',
+    'hủ tiếu', 'hu tieu', 'bánh canh', 'banh canh', 'cháo', 'chao', 'xôi', 'xoi',
+    'nui', 'súp', 'sup', 'canh', 'lẩu', 'lau', 'bánh mì', 'banh mi',
+    'bánh cuốn', 'bánh ướt', 'hoành thánh', 'gà', 'heo', 'bò', 'cá', 'tôm', 'mực', 'sườn', 'chả', 'thịt',
+  ];
+  if (!startsWithDrink && foodKeywords.some((kw) => nameNorm.includes(kw))) {
+    return false;
+  }
+
+  // 3. Phân loại theo category truyền vào nếu có
+  const directCatType = classifyCategory(category);
+  if (directCatType) {
+    return directCatType === 'drink';
+  }
+
+  // 4. Tra cứu trong menu hệ thống theo tên món
+  const matched = fullMenu.find((m) => m.name.toLowerCase().trim() === nameNorm);
+  if (matched && matched.category) {
+    const matchedCatType = classifyCategory(matched.category);
+    if (matchedCatType) {
+      return matchedCatType === 'drink';
     }
   }
 
-  // 4. Fallback bằng từ khóa đồ uống / tráng miệng phổ biến
+  // 5. Fallback bằng từ khóa đồ uống / tráng miệng phổ biến
   const drinkKeywords = [
-    'trà', 'tra', 'nước', 'nuoc', 'sữa', 'sua', 'cà phê', 'ca phe', 'cafe', 'coffee',
-    'sinh tố', 'sinh to', 'nước ép', 'nuoc ep', 'chè', 'che', 'đá me', 'da me',
-    'soda', 'matcha', 'pepsi', 'coca', 'cocacola', 'sting',
-    'revive', 'aquafina', 'dasani', 'nước sâm', 'nuoc sam', 'mủ trôm', 'mu trom',
-    'nha đam', 'nha dam', 'yaourt', 'sữa chua', 'sua chua', 'trà chanh', 'trà tắc', 'trà đào',
-    'me đá', 'bò húc', 'redbull', 'nước suối', 'c2', 'trà ô long', 'oolong', 'nước mía', 'nước ngọt',
-    'nước sấu', 'nước khoáng'
+    'trà', 'tra ', 'nước ép', 'nuoc ep', 'nước ngọt', 'nuoc ngot', 'nước suối', 'nuoc suoi',
+    'nước mía', 'nuoc mia', 'nước sâm', 'nuoc sam', 'nước sấu', 'nuoc sau', 'nước khoáng', 'nuoc khoang',
+    'nước cam', 'nước chanh', 'nước dừa', 'nước tắc',
+    'sữa', 'sua', 'cà phê', 'ca phe', 'cafe', 'coffee',
+    'sinh tố', 'sinh to', 'chè', 'che ', 'đá me', 'da me',
+    'soda', 'matcha', 'cacao', 'pepsi', 'coca', 'cocacola', 'sting', '7up', 'sprite', 'fanta',
+    'revive', 'aquafina', 'dasani', 'lavie', 'mủ trôm', 'mu trom',
+    'nha đam', 'nha dam', 'yaourt', 'sữa chua', 'sua chua', 'trà chanh', 'trà tắc', 'trà đào', 'trà dâu',
+    'me đá', 'bò húc', 'redbull', 'c2', 'trà ô long', 'oolong', 'trà sữa',
   ];
 
   return drinkKeywords.some((kw) => nameNorm.includes(kw));
