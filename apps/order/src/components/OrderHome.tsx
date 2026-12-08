@@ -1013,20 +1013,35 @@ export function OrderHome({
           </div>
         )}
 
-        {/* Main Tabs */}
-        <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3 mb-5">
+        {/* Main Tabs — Responsive: 3 cột đều nhau trên Mobile, hàng ngang đầy đủ trên Tablet/Desktop */}
+        <div
+          className={`grid ${
+            isGuest ? 'grid-cols-2' : 'grid-cols-3'
+          } gap-1.5 p-1 bg-slate-100/90 rounded-2xl border border-slate-200/80 mb-5 sm:flex sm:flex-wrap sm:items-center sm:gap-2 sm:p-0 sm:bg-transparent sm:border-0 sm:border-b sm:border-slate-200 sm:rounded-none sm:pb-3`}
+        >
           <button
+            type="button"
             onClick={() => setTab('menu')}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-semibold text-sm transition cursor-pointer ${
+            className={`relative flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 px-2 py-2 sm:px-4 sm:py-2.5 rounded-xl font-semibold text-[11px] sm:text-sm leading-tight transition cursor-pointer ${
               tab === 'menu'
                 ? 'bg-teal-700 text-white shadow-sm'
-                : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+                : 'bg-white sm:bg-white text-slate-600 hover:bg-slate-50 sm:hover:bg-slate-100 sm:border sm:border-slate-200'
             }`}
           >
-            <UtensilsCrossed className="w-4 h-4" />
-            <span>Thực đơn ngày mai</span>
+            <div className="relative flex items-center justify-center">
+              <UtensilsCrossed className="w-4 h-4 shrink-0" />
+              <span
+                className={`sm:hidden absolute -top-1.5 -right-3.5 min-w-[16px] h-4 px-1 rounded-full text-[9px] font-bold flex items-center justify-center ${
+                  tab === 'menu' ? 'bg-teal-900 text-teal-100' : 'bg-slate-200 text-slate-700'
+                }`}
+              >
+                {menu.length}
+              </span>
+            </div>
+            <span className="sm:hidden truncate max-w-full">Thực đơn</span>
+            <span className="hidden sm:inline">Thực đơn ngày mai</span>
             <span
-              className={`text-xs px-2 py-0.5 rounded-full ${
+              className={`hidden sm:inline-flex text-xs px-2 py-0.5 rounded-full ${
                 tab === 'menu' ? 'bg-teal-800 text-teal-100' : 'bg-slate-100 text-slate-600'
               }`}
             >
@@ -1035,21 +1050,34 @@ export function OrderHome({
           </button>
 
           <button
+            type="button"
             onClick={() => {
               setTab('orders');
               handleManualRefresh();
             }}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-semibold text-sm transition cursor-pointer ${
+            className={`relative flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 px-2 py-2 sm:px-4 sm:py-2.5 rounded-xl font-semibold text-[11px] sm:text-sm leading-tight transition cursor-pointer ${
               tab === 'orders'
                 ? 'bg-teal-700 text-white shadow-sm'
-                : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+                : 'bg-white sm:bg-white text-slate-600 hover:bg-slate-50 sm:hover:bg-slate-100 sm:border sm:border-slate-200'
             }`}
           >
-            <ShoppingBag className="w-4 h-4" />
-            <span>Lịch sử đặt món</span>
+            <div className="relative flex items-center justify-center">
+              <ShoppingBag className="w-4 h-4 shrink-0" />
+              {activeOrdersCount > 0 && (
+                <span
+                  className={`sm:hidden absolute -top-1.5 -right-3.5 min-w-[16px] h-4 px-1 rounded-full text-[9px] font-bold flex items-center justify-center ${
+                    tab === 'orders' ? 'bg-teal-900 text-teal-100' : 'bg-teal-600 text-white'
+                  }`}
+                >
+                  {activeOrdersCount}
+                </span>
+              )}
+            </div>
+            <span className="sm:hidden truncate max-w-full">Lịch sử</span>
+            <span className="hidden sm:inline">Lịch sử đặt món</span>
             {activeOrdersCount > 0 && (
               <span
-                className={`text-xs px-2 py-0.5 rounded-full ${
+                className={`hidden sm:inline-flex text-xs px-2 py-0.5 rounded-full ${
                   tab === 'orders' ? 'bg-teal-800 text-teal-100' : 'bg-teal-100 text-teal-800 font-bold'
                 }`}
               >
@@ -1060,15 +1088,17 @@ export function OrderHome({
 
           {!isGuest && (
             <button
+              type="button"
               onClick={() => setTab('account')}
-              className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-semibold text-sm transition cursor-pointer ${
+              className={`relative flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 px-2 py-2 sm:px-4 sm:py-2.5 rounded-xl font-semibold text-[11px] sm:text-sm leading-tight transition cursor-pointer ${
                 tab === 'account'
                   ? 'bg-teal-700 text-white shadow-sm'
-                  : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+                  : 'bg-white sm:bg-white text-slate-600 hover:bg-slate-50 sm:hover:bg-slate-100 sm:border sm:border-slate-200'
               }`}
             >
-              <User className="w-4 h-4" />
-              <span>Tài khoản cá nhân</span>
+              <User className="w-4 h-4 shrink-0" />
+              <span className="sm:hidden truncate max-w-full">Tài khoản</span>
+              <span className="hidden sm:inline">Tài khoản cá nhân</span>
             </button>
           )}
         </div>
