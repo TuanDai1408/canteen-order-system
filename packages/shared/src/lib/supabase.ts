@@ -41,4 +41,18 @@ if (isSupabaseConfigured) {
 
 export const supabase = createClient(supabaseUrl, supabaseAnonKey);
 
+/**
+ * Tạo Supabase client tách biệt (không lưu session vào localStorage)
+ * dùng cho tác vụ Admin tạo nhiều tài khoản (auth.signUp) mà không ghi đè phiên đăng nhập của Admin.
+ */
+export function createIsolatedAuthClient() {
+  return createClient(supabaseUrl, supabaseAnonKey, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
+    },
+  });
+}
+
 

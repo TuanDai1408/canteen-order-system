@@ -135,6 +135,7 @@ import {
 } from 'lucide-react';
 import { ImageUploader } from './ImageUploader';
 import { BulkMenuUploadModal } from './BulkMenuUploadModal';
+import { BulkUserUploadModal } from './BulkUserUploadModal';
 import { CopyMenuModal } from './CopyMenuModal';
 import { PaginationControls } from './PaginationControls';
 import { exportOrdersToExcel, exportUsersToExcel, exportMenuToExcel, exportAccountingReconciliationToExcel } from '../utils/exportExcel';
@@ -480,6 +481,7 @@ export function PortalDashboard({
 
   // Add User state (Cán bộ & Ví suất ăn)
   const [isAddUserOpen, setIsAddUserOpen] = useState(false);
+  const [isBulkUserUploadOpen, setIsBulkUserUploadOpen] = useState(false);
   const [viewingUser, setViewingUser] = useState<UserProfile | null>(null);
   const [isCreatingUser, setIsCreatingUser] = useState(false);
   const [userStatusFilter, setUserStatusFilter] = useState<'all' | 'pending' | 'active' | 'disabled'>('all');
@@ -4652,6 +4654,15 @@ export function PortalDashboard({
                   </button>
 
                   <button
+                    onClick={() => setIsBulkUserUploadOpen(true)}
+                    className="px-3.5 py-2 bg-violet-600 hover:bg-violet-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer shadow-xs min-h-[38px] whitespace-nowrap transition"
+                    title="Import danh sách khách hàng / cán bộ từ Excel hoặc CSV để tạo tài khoản hàng loạt"
+                  >
+                    <Upload className="w-4 h-4" />
+                    <span>Nhập hàng loạt (Excel)</span>
+                  </button>
+
+                  <button
                     onClick={() => setIsAddUserOpen(true)}
                     className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer shadow-xs min-h-[38px] whitespace-nowrap"
                   >
@@ -6209,6 +6220,22 @@ export function PortalDashboard({
           setMsg({
             type: 'ok',
             text: `Đã nạp thành công ${count} món ăn vào Thực đơn cơ sở ${selectedSiteCode === 'g_group' ? 'Canteen G-Group' : 'Hùng Vương'} trên Supabase!`,
+          });
+          onRefresh();
+        }}
+      />
+
+      {/* ================= MODAL: BULK USER UPLOAD FROM EXCEL/CSV ================= */}
+      <BulkUserUploadModal
+        isOpen={isBulkUserUploadOpen}
+        onClose={() => setIsBulkUserUploadOpen(false)}
+        currentUser={currentUser}
+        existingUsers={users}
+        siteId={selectedSiteCode}
+        onSuccess={(res) => {
+          setMsg({
+            type: 'ok',
+            text: `Tạo hàng loạt hoàn tất: Đã tạo ${res.createdCount} tài khoản mới${res.skippedCount > 0 ? `, bỏ qua ${res.skippedCount} email trùng` : ''}${res.failedCount > 0 ? `, ${res.failedCount} dòng lỗi` : ''}.`,
           });
           onRefresh();
         }}

@@ -1,4 +1,4 @@
-import { supabase, isSupabaseConfigured } from '../lib/supabase';
+import { supabase, isSupabaseConfigured, createIsolatedAuthClient } from '../lib/supabase';
 import type {
   UserProfile,
   UserRole,
@@ -808,6 +808,225 @@ export async function createUserByAdmin(
   }
 
   return mapUser(data);
+}
+
+export interface BulkCreateUserInput {
+  name: string;
+  email: string;
+  password?: string;
+  role?: string;
+  department?: string;
+  phoneNumber?: string;
+  defaultRoom?: string;
+  walletBalance?: number;
+  monthlyAllowance?: number;
+  siteId?: string;
+}
+
+export interface BulkCreateUsersItemResult {
+  email: string;
+  name: string;
+  passwordUsed: string;
+  status: 'created' | 'skipped' | 'failed';
+  reason?: string;
+  user?: UserProfile;
+}
+
+export interface BulkCreateUsersResult {
+  createdCount: number;
+  skippedCount: number;
+  failedCount: number;
+  results: BulkCreateUsersItemResult[];
+}
+
+/**
+ * Tạo hàng loạt tài khoản Cán bộ / Khách hàng đã kích hoạt sẵn (không cần chờ duyệt)
+ * - Dùng isolated Supabase client khi gọi auth.signUp để KHÔNG ghi đè phiên đăng nhập của Admin.
+ * - Tự động kiểm tra trùng email trong bảng users để tránh ghi đè số dư ví tài khoản cũ.
+ */
+export async function bulkCreateUsersByAdmin(
+  items: BulkCreateUserInput[],
+  actor: UserProfile,
+  options?: {
+    defaultPassword?: string;
+    defaultWalletAllowance?: number;
+    skipExistingEmails?: boolean;
+    onProgress?: (done: number, total: number) => void;
+  }
+): Promise<BulkCreateUsersResult> {
+  checkSupabase();
+
+  const defaultPassword = options?.defaultPassword?.trim() || 'Canteen@123456';
+  const defaultAllowance =
+    typeof options?.defaultWalletAllowance === 'number' && !isNaN(options.defaultWalletAllowance)
+      ? options.defaultWalletAllowance
+      : MONTHLY_WALLET_ALLOWANCE;
+  const skipExisting = options?.skipExistingEmails !== false;
+
+  // Lấy danh sách email hiện có để kiểm tra trùng lặp
+  const existingEmailSet = new Set<string>();
+  try {
+    const { data: existingRows } = await supabase.from('users').select('email');
+    if (Array.isArray(existingRows)) {
+      for (const r of existingRows) {
+        if (r?.email) existingEmailSet.add(String(r.email).trim().toLowerCase());
+      }
+    }
+  } catch (e) {
+    console.warn('[bulkCreateUsersByAdmin] Could not prefetch existing emails:', e);
+  }
+
+  const isolatedAuthClient = createIsolatedAuthClient();
+  const results: BulkCreateUsersItemResult[] = [];
+  let createdCount = 0;
+  let skippedCount = 0;
+  let failedCount = 0;
+
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    const cleanName = (item.name || '').trim();
+    const cleanEmail = (item.email || '').trim().toLowerCase();
+    const role = (item.role || 'teacher').trim() || 'teacher';
+    const pwd = item.password?.trim() && item.password.trim().length >= 6
+      ? item.password.trim()
+      : defaultPassword;
+
+    if (!cleanName || !cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      failedCount++;
+      results.push({
+        email: cleanEmail || '(trống)',
+        name: cleanName || '(trống)',
+        passwordUsed: '',
+        status: 'failed',
+        reason: 'Thiếu họ tên hoặc email không hợp lệ',
+      });
+      options?.onProgress?.(i + 1, items.length);
+      continue;
+    }
+
+    if (skipExisting && existingEmailSet.has(cleanEmail)) {
+      skippedCount++;
+      results.push({
+        email: cleanEmail,
+        name: cleanName,
+        passwordUsed: '',
+        status: 'skipped',
+        reason: 'Email đã tồn tại trong hệ thống',
+      });
+      options?.onProgress?.(i + 1, items.length);
+      continue;
+    }
+
+    try {
+      let authUserId: string | null = null;
+      const userUuid = generateUUID();
+
+      try {
+        const { data: authData } = await isolatedAuthClient.auth.signUp({
+          email: cleanEmail,
+          password: pwd,
+          options: {
+            data: {
+              full_name: cleanName,
+              role,
+            },
+          },
+        });
+        if (authData?.user?.id) {
+          authUserId = authData.user.id;
+        }
+      } catch (authErr) {
+        console.warn(`[bulkCreateUsersByAdmin] Auth signup note for ${cleanEmail}:`, authErr);
+      }
+
+      const roleTitle =
+        role === 'super_admin'
+          ? 'Quản trị Cấp cao'
+          : role === 'admin'
+          ? 'Quản lý Căn tin'
+          : role === 'data_entry'
+          ? 'Nhân viên Bếp'
+          : role === 'executive'
+          ? 'Ban Giám hiệu'
+          : 'Giáo viên';
+
+      const assignedSiteId =
+        actor.role === 'super_admin'
+          ? (role === 'super_admin' ? (item.siteId || null) : (item.siteId || 'hung_vuong'))
+          : (actor.siteId || 'hung_vuong');
+
+      const allowance =
+        typeof item.monthlyAllowance === 'number' && !isNaN(item.monthlyAllowance)
+          ? item.monthlyAllowance
+          : typeof item.walletBalance === 'number' && !isNaN(item.walletBalance)
+          ? item.walletBalance
+          : defaultAllowance;
+      const balance =
+        typeof item.walletBalance === 'number' && !isNaN(item.walletBalance)
+          ? item.walletBalance
+          : allowance;
+
+      const newRow: Record<string, any> = {
+        id: authUserId && isValidUuid(authUserId) ? authUserId : userUuid,
+        auth_user_id: authUserId && isValidUuid(authUserId) ? authUserId : null,
+        name: cleanName,
+        email: cleanEmail,
+        role,
+        role_title: roleTitle,
+        department: item.department?.trim() || 'Bộ phận nhà trường',
+        phone_number: item.phoneNumber?.trim() || '',
+        default_room: item.defaultRoom?.trim() || '',
+        wallet_balance: balance,
+        monthly_allowance: allowance,
+        is_active: true,
+        site_id: assignedSiteId,
+      };
+
+      let { data, error } = await supabase.from('users').upsert(newRow).select().single();
+      if (error && error.message?.includes('site_id')) {
+        delete newRow.site_id;
+        const retry = await supabase.from('users').upsert(newRow).select().single();
+        data = retry.data;
+        error = retry.error;
+      }
+      if (error) {
+        throw new Error(error.message);
+      }
+
+      existingEmailSet.add(cleanEmail);
+      createdCount++;
+      results.push({
+        email: cleanEmail,
+        name: cleanName,
+        passwordUsed: pwd,
+        status: 'created',
+        user: mapUser(data),
+      });
+    } catch (err: any) {
+      failedCount++;
+      results.push({
+        email: cleanEmail,
+        name: cleanName,
+        passwordUsed: '',
+        status: 'failed',
+        reason: err?.message || 'Lỗi không xác định khi tạo tài khoản',
+      });
+    }
+
+    options?.onProgress?.(i + 1, items.length);
+
+    // Nghỉ nhẹ 80ms giữa mỗi tài khoản để tránh rate limit của Supabase Auth
+    if (i < items.length - 1) {
+      await new Promise((resolve) => setTimeout(resolve, 80));
+    }
+  }
+
+  return {
+    createdCount,
+    skippedCount,
+    failedCount,
+    results,
+  };
 }
 
 export async function approveUserAndFundWallet(
