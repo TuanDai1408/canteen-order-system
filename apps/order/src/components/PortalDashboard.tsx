@@ -455,6 +455,24 @@ export function PortalDashboard({
   const [isPrinting, setIsPrinting] = useState(false);
   const [testPrintStatus, setTestPrintStatus] = useState<Record<string, { loading: boolean; success?: boolean; error?: string }>>({});
   const printedOrderIdsRef = useRef<Set<string>>(new Set());
+  const inFlightOrderIdsRef = useRef<Set<string>>(new Set());
+  const autoPrintQueueRef = useRef<{ orderId: string; rawOrder?: any }[]>([]);
+  const isAutoPrintWorkerRunningRef = useRef<boolean>(false);
+  const autoPrintMountTimeRef = useRef<number>(Date.now());
+  const latestAutoPrintContextRef = useRef({
+    menu,
+    users,
+    receiptPaperSize,
+    onRefresh,
+    selectedSiteCode,
+  });
+  latestAutoPrintContextRef.current = {
+    menu,
+    users,
+    receiptPaperSize,
+    onRefresh,
+    selectedSiteCode,
+  };
 
   // Filtered batch orders (for testing preset count: 2, 10, or all)
   const displayedBatchOrders = useMemo(() => {
@@ -614,148 +632,205 @@ export function PortalDashboard({
     };
   }, [checkQzAndLoadPrinters]);
 
-  // Lắng nghe sự kiện ĐƠN HÀNG MỚI (INSERT) để tự động in bill ra 3 máy in nếu Auto-print đang BẬT
+  // Hàng đợi in tự động tuần tự (FIFO) chống tràn buffer máy in & khóa chống in trùng đa tab
+  const drainAutoPrintQueue = useCallback(async () => {
+    if (isAutoPrintWorkerRunningRef.current) return;
+    isAutoPrintWorkerRunningRef.current = true;
+
+    try {
+      while (autoPrintQueueRef.current.length > 0) {
+        const job = autoPrintQueueRef.current.shift();
+        if (!job) continue;
+        const { orderId, rawOrder } = job;
+        const lockKey = `canteen_autoprint_lock_${orderId}`;
+
+        try {
+          const currentAutoCfg = getCustomAutoPrintConfig();
+          if (!currentAutoCfg.enabled) {
+            inFlightOrderIdsRef.current.delete(orderId);
+            continue;
+          }
+
+          const currPrinters = getCustomPrinterConfig();
+          const hasConfiguredPrinter = Boolean(
+            currPrinters.tongPrinterName?.trim() ||
+            currPrinters.comPrinterName?.trim() ||
+            currPrinters.nuocPrinterName?.trim()
+          );
+          if (!hasConfiguredPrinter) {
+            console.warn(`[Auto-Print Queue] Bỏ qua đơn ${orderId}: Chưa cấu hình máy in POS.`);
+            inFlightOrderIdsRef.current.delete(orderId);
+            continue;
+          }
+
+          // Luôn tải bản mới nhất từ Supabase (retry 4 lần, cách nhau 400ms nếu order_items chưa sẵn sàng)
+          let orderToPrint: Order | null = await fetchOrderWithItems(orderId, 4, 400);
+          if ((!orderToPrint || !orderToPrint.items || orderToPrint.items.length === 0) && Array.isArray(rawOrder?.items) && rawOrder.items.length > 0) {
+            orderToPrint = rawOrder as Order;
+          }
+
+          if (!orderToPrint || !orderToPrint.items || orderToPrint.items.length === 0) {
+            console.warn(`[Auto-Print Queue] Bỏ qua đơn ${orderId}: Không lấy được danh sách món hợp lệ.`);
+            inFlightOrderIdsRef.current.delete(orderId);
+            continue;
+          }
+
+          // Kiểm tra trạng thái mới nhất từ DB: bỏ qua nếu đã in, đã hủy, hoặc khách lẻ chưa thanh toán
+          if (orderToPrint.printedTongAt) {
+            console.info(`[Auto-Print Queue] Bỏ qua đơn ${orderToPrint.orderCode}: Đã được đánh dấu đã in trên DB.`);
+            printedOrderIdsRef.current.add(orderId);
+            inFlightOrderIdsRef.current.delete(orderId);
+            continue;
+          }
+          if (orderToPrint.status === 'cancelled' || orderToPrint.paymentStatus === 'pending') {
+            inFlightOrderIdsRef.current.delete(orderId);
+            continue;
+          }
+
+          // Kiểm tra kết nối QZ Tray
+          if (!isQzConnected()) {
+            const tryConn = await connectQz();
+            if (!tryConn.success) {
+              console.warn('[Auto-Print Queue] QZ Tray chưa mở:', orderToPrint.orderCode);
+              inFlightOrderIdsRef.current.delete(orderId);
+              try { localStorage.removeItem(lockKey); } catch {}
+              setMsg({
+                type: 'err',
+                text: `[Tự động in POS] Đơn mới ${orderToPrint.orderCode}: Chưa mở phần mềm QZ Tray trên máy tính để tự động in.`,
+              });
+              continue;
+            }
+          }
+
+          const { menu: latestMenu, users: latestUsers, receiptPaperSize: latestPaperSize, onRefresh: latestRefresh } =
+            latestAutoPrintContextRef.current;
+
+          const orderOwner = latestUsers.find((u) => u.id === orderToPrint!.userId);
+          const walletBalanceAfter = orderOwner?.walletBalance;
+
+          console.info(`[Auto-Print Queue] Đang in tuần tự đơn ${orderToPrint.orderCode} (${orderToPrint.items.length} món)...`);
+          const res = await printOrderToAllPrinters(
+            orderToPrint,
+            latestMenu,
+            currPrinters,
+            walletBalanceAfter,
+            latestPaperSize
+          );
+
+          if (res.success) {
+            printedOrderIdsRef.current.add(orderId);
+            const count = res.results.filter((r) => r.success).length;
+            setMsg({
+              type: 'ok',
+              text: `[Tự động in POS] Đã in thành công ${count} phiếu cho đơn mới ${orderToPrint.orderCode}!`,
+            });
+            await latestRefresh();
+          } else {
+            try { localStorage.removeItem(lockKey); } catch {}
+            if (res.fallbackNeeded) {
+              setMsg({
+                type: 'err',
+                text: `[Tự động in POS] Chưa mở QZ Tray trên máy tính để tự động in đơn ${orderToPrint.orderCode}.`,
+              });
+            } else if (res.hasErrors) {
+              setMsg({
+                type: 'err',
+                text: `[Tự động in POS] Lỗi máy in đơn ${orderToPrint.orderCode}: ${res.errorMessage}`,
+              });
+            }
+          }
+        } catch (err: any) {
+          console.error('[Auto-Print Queue Error]:', err);
+          try { localStorage.removeItem(lockKey); } catch {}
+        } finally {
+          inFlightOrderIdsRef.current.delete(orderId);
+        }
+
+        // Nghỉ 500ms giữa các đơn liên tiếp để cụm dao cắt và bộ đệm máy in nhiệt ổn định
+        if (autoPrintQueueRef.current.length > 0) {
+          await new Promise((resolve) => setTimeout(resolve, 500));
+        }
+      }
+    } finally {
+      isAutoPrintWorkerRunningRef.current = false;
+    }
+  }, []);
+
+  // Đẩy 1 đơn hàng vào hàng đợi Auto-Print với khóa chống trùng lập tức (trước mọi await)
+  const enqueueAutoPrintOrder = useCallback(
+    (orderId: string, rawOrder?: any) => {
+      if (!orderId) return;
+
+      const currentAutoCfg = getCustomAutoPrintConfig();
+      if (!currentAutoCfg.enabled) return;
+
+      // Kiểm tra cơ sở (Site)
+      const orderSite = rawOrder?.site_id || rawOrder?.siteId;
+      if (orderSite) {
+        const currSite = latestAutoPrintContextRef.current.selectedSiteCode;
+        const isMatch = currSite === 'g_group' ? orderSite === 'g_group' : !orderSite || orderSite === 'hung_vuong';
+        if (!isMatch) return;
+      }
+
+      if (rawOrder?.paymentStatus === 'pending' || rawOrder?.payment_status === 'pending') return;
+      if (rawOrder?.status === 'cancelled' || rawOrder?.printedTongAt || rawOrder?.printed_tong_at) return;
+
+      // Khóa ngay trong tab hiện tại (trước await -> chặn hoàn toàn race condition)
+      if (printedOrderIdsRef.current.has(orderId) || inFlightOrderIdsRef.current.has(orderId)) {
+        return;
+      }
+
+      // Khóa chéo giữa nhiều tab mở cùng lúc trên 1 máy POS (hiệu lực 90 giây)
+      const lockKey = `canteen_autoprint_lock_${orderId}`;
+      try {
+        const existingLock = localStorage.getItem(lockKey);
+        if (existingLock && Date.now() - Number(existingLock) < 90_000) {
+          return;
+        }
+        localStorage.setItem(lockKey, String(Date.now()));
+      } catch {}
+
+      inFlightOrderIdsRef.current.add(orderId);
+      autoPrintQueueRef.current.push({ orderId, rawOrder });
+      void drainAutoPrintQueue();
+    },
+    [drainAutoPrintQueue]
+  );
+
+  // Lắng nghe sự kiện ĐƠN HÀNG MỚI (INSERT) -> đẩy vào hàng đợi FIFO
   useEffect(() => {
-    const handleNewOrderInserted = async (e: Event) => {
+    const handleNewOrderInserted = (e: Event) => {
       const rawOrder = (e as CustomEvent)?.detail;
       if (!rawOrder) return;
       const orderId = rawOrder.id || rawOrder.order_code || rawOrder.orderCode;
       if (!orderId) return;
-
-      // Kiểm tra cơ sở (Site): Bỏ qua nếu đơn thuộc cơ sở khác
-      const orderSite = rawOrder.site_id || rawOrder.siteId;
-      if (orderSite) {
-        const isMatch = selectedSiteCode === 'g_group'
-          ? orderSite === 'g_group'
-          : !orderSite || orderSite === 'hung_vuong';
-        if (!isMatch) {
-          console.log(`[Auto-Print] Bỏ qua đơn ${orderId}: Thuộc cơ sở khác (${orderSite}).`);
-          return;
-        }
-      }
-
-      const currentAutoCfg = getCustomAutoPrintConfig();
-      if (!currentAutoCfg.enabled) {
-        console.log('[Auto-Print] Bỏ qua đơn mới: Chế độ tự động in đang TẮT.');
-        return;
-      }
-
-      // Không tự động in các đơn khách lẻ đang chờ xác nhận thanh toán tiền mặt/chuyển khoản
-      if (rawOrder.paymentStatus === 'pending' || rawOrder.payment_status === 'pending') {
-        console.log(`[Auto-Print] Tạm hoãn in đơn ${orderId}: Đơn hàng khách lẻ đang chờ thanh toán.`);
-        return;
-      }
-
-      // Guard chống in trùng lặp đơn hàng trong phiên
-      if (printedOrderIdsRef.current.has(orderId)) {
-        console.log(`[Auto-Print] Bỏ qua đơn ${orderId}: Đơn đã được in trong phiên.`);
-        return;
-      }
-
-      // Kiểm tra cấu hình máy in: Phải có ít nhất 1 máy in được cấu hình
-      const currPrinters = getCustomPrinterConfig();
-      const hasConfiguredPrinter = Boolean(
-        currPrinters.tongPrinterName?.trim() ||
-        currPrinters.comPrinterName?.trim() ||
-        currPrinters.nuocPrinterName?.trim()
-      );
-
-      if (!hasConfiguredPrinter) {
-        console.warn(
-          `[Auto-Print] Bỏ qua in tự động đơn ${orderId}: Chưa cấu hình tên máy in trong 'Cài đặt máy in POS'.`
-        );
-        return;
-      }
-
-      try {
-        console.info(`[Auto-Print] Nhận sự kiện đơn mới ${orderId}, đang tải đầy đủ dữ liệu món ăn từ Supabase...`);
-
-        // Fetch ĐẦY ĐỦ order + order_items (retry 3 lần, cách nhau 400ms nếu items chưa sẵn sàng)
-        let orderToPrint: Order | null = null;
-        if (Array.isArray(rawOrder.items) && rawOrder.items.length > 0) {
-          orderToPrint = rawOrder;
-        } else {
-          orderToPrint = await fetchOrderWithItems(orderId, 3, 400);
-        }
-
-        // CHỈ in khi đã có items hợp lệ
-        if (!orderToPrint || !orderToPrint.items || orderToPrint.items.length === 0) {
-          console.warn(
-            `[Auto-Print] Bỏ qua in đơn ${orderId}: Không lấy được danh sách món ăn (items) hợp lệ sau các lần thử.`
-          );
-          return;
-        }
-
-        // Kiểm tra lại guard chống in trùng (tránh race condition trong lúc chờ retry)
-        if (printedOrderIdsRef.current.has(orderId)) {
-          return;
-        }
-        printedOrderIdsRef.current.add(orderId);
-
-        // Kiểm tra kết nối QZ Tray trước khi in
-        const qzConnected = isQzConnected();
-        if (!qzConnected) {
-          const tryConn = await connectQz();
-          if (!tryConn.success) {
-            console.warn('[Auto-Print] QZ Tray chưa mở. Không thể tự động in đơn:', orderToPrint.orderCode);
-            // Gỡ khỏi guard để user có thể in lại khi mở QZ Tray hoặc in tay
-            printedOrderIdsRef.current.delete(orderId);
-            setMsg({
-              type: 'err',
-              text: `[Tự động in POS] Đơn mới ${orderToPrint.orderCode}: Chưa mở phần mềm QZ Tray trên máy tính để tự động in.`,
-            });
-            return;
-          }
-        }
-
-        console.info('[Auto-Print] Bắt đầu tự động in POS cho đơn:', orderToPrint.orderCode, 'với', orderToPrint.items.length, 'món.');
-        const orderOwner = users.find((u) => u.id === orderToPrint!.userId);
-        const walletBalanceAfter = orderOwner?.walletBalance;
-
-        const res = await printOrderToAllPrinters(
-          orderToPrint,
-          menu,
-          currPrinters,
-          walletBalanceAfter,
-          receiptPaperSize
-        );
-
-        if (res.success) {
-          const count = res.results.filter((r) => r.success).length;
-          console.info(`[Auto-Print] Đã in thành công ${count} phiếu cho đơn ${orderToPrint.orderCode}`);
-          setMsg({
-            type: 'ok',
-            text: `[Tự động in POS] Đã in thành công ${count} phiếu cho đơn mới ${orderToPrint.orderCode}!`,
-          });
-          // Làm mới UI để cập nhật trạng thái đã in bill
-          await onRefresh();
-        } else {
-          console.warn('[Auto-Print] In tự động thất bại:', res.errorMessage);
-          // Gỡ khỏi guard nếu in thất bại hoàn toàn để có thể in lại
-          printedOrderIdsRef.current.delete(orderId);
-          if (res.fallbackNeeded) {
-            setMsg({
-              type: 'err',
-              text: `[Tự động in POS] Chưa mở QZ Tray trên máy tính để tự động in đơn ${orderToPrint.orderCode}.`,
-            });
-          } else if (res.hasErrors) {
-            setMsg({
-              type: 'err',
-              text: `[Tự động in POS] Lỗi máy in đơn ${orderToPrint.orderCode}: ${res.errorMessage}`,
-            });
-          }
-        }
-      } catch (err: any) {
-        console.error('[Auto-Print Error]:', err);
-        printedOrderIdsRef.current.delete(orderId);
-      }
+      enqueueAutoPrintOrder(orderId, rawOrder);
     };
 
     window.addEventListener('canteen_new_order_inserted', handleNewOrderInserted);
     return () => {
       window.removeEventListener('canteen_new_order_inserted', handleNewOrderInserted);
     };
-  }, [menu, orders, users, receiptPaperSize, onRefresh, selectedSiteCode]);
+  }, [enqueueAutoPrintOrder]);
+
+  // Cơ chế bù đơn (Catch-up): nếu mạng Wi-Fi / Realtime chập chờn bị lỡ sự kiện INSERT,
+  // khi danh sách orders cập nhật lại sẽ tự động đẩy các đơn MỚI (tạo sau khi mở trang, trong vòng 10 phút) chưa in vào hàng đợi
+  useEffect(() => {
+    if (!autoPrintConfig.enabled) return;
+    const now = Date.now();
+    const tenMinMs = 10 * 60 * 1000;
+
+    for (const ord of orders) {
+      if (!ord.id || ord.printedTongAt || ord.status === 'cancelled' || ord.paymentStatus === 'pending') {
+        continue;
+      }
+      const createdMs = ord.createdAt ? new Date(ord.createdAt).getTime() : 0;
+      if (!createdMs || createdMs < autoPrintMountTimeRef.current - 5000 || now - createdMs > tenMinMs) {
+        continue;
+      }
+      enqueueAutoPrintOrder(ord.id, ord);
+    }
+  }, [orders, autoPrintConfig.enabled, selectedSiteCode, enqueueAutoPrintOrder]);
 
 
   // Bật/tắt chế độ tự động in
@@ -1857,51 +1932,8 @@ export function PortalDashboard({
         });
         onRefresh();
 
-        // Tự động in bill nếu chế độ Auto-Print đang bật
-        const currentAutoCfg = getCustomAutoPrintConfig();
-        if (currentAutoCfg.enabled && !printedOrderIdsRef.current.has(order.id)) {
-          const currPrinters = getCustomPrinterConfig();
-          const hasConfiguredPrinter = Boolean(
-            currPrinters.tongPrinterName?.trim() ||
-            currPrinters.comPrinterName?.trim() ||
-            currPrinters.nuocPrinterName?.trim()
-          );
-          if (hasConfiguredPrinter) {
-            printedOrderIdsRef.current.add(order.id);
-            fetchOrderWithItems(order.id, 2, 300)
-              .then(async (orderToPrint) => {
-                const finalOrder = orderToPrint || order;
-                if (!finalOrder || !finalOrder.items || finalOrder.items.length === 0) {
-                  printedOrderIdsRef.current.delete(order.id);
-                  return;
-                }
-                const printRes = await printOrderToAllPrinters(
-                  finalOrder,
-                  menu,
-                  currPrinters,
-                  undefined,
-                  receiptPaperSize
-                );
-                if (printRes.success) {
-                  await onRefresh();
-                } else {
-                  printedOrderIdsRef.current.delete(order.id);
-                  setMsg({
-                    type: 'err',
-                    text: `[Tự động in POS] Đơn khách lẻ ${finalOrder.orderCode}: ${printRes.errorMessage || 'Chưa mở QZ Tray hoặc lỗi máy in.'}`,
-                  });
-                }
-              })
-              .catch((printErr) => {
-                console.error('[Auto-Print Guest Order Error]:', printErr);
-                printedOrderIdsRef.current.delete(order.id);
-                setMsg({
-                  type: 'err',
-                  text: `[Tự động in POS] Lỗi khi tự động in đơn ${order.orderCode}: ${printErr?.message || 'Không xác định'}`,
-                });
-              });
-          }
-        }
+        // Tự động đẩy vào hàng đợi in tuần tự FIFO nếu chế độ Auto-Print đang bật
+        enqueueAutoPrintOrder(order.id, { ...order, paymentStatus: 'paid' });
       } else {
         setMsg({ type: 'err', text: res.error || 'Không thể xác nhận thanh toán.' });
       }
