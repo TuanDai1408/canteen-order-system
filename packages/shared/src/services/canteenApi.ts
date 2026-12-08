@@ -397,6 +397,139 @@ export async function login(email: string, password: string) {
   return data;
 }
 
+const FIRST_LOGIN_PW_KEY_PREFIX = 'canteen_first_login_pw_done_';
+
+/**
+ * Kiểm tra xem người dùng có cần hiển thị popup đổi mật khẩu lần đầu đăng nhập hay không.
+ * - Nếu user_metadata.password_changed_at đã tồn tại -> không hiện nữa.
+ * - Nếu user_metadata.must_change_password === true -> hiện popup (trừ khi đã bỏ qua trên thiết bị này).
+ * - Với tài khoản cũ chưa từng đổi/xác nhận trên thiết bị -> hiện 1 lần đầu tiên.
+ */
+export async function checkNeedsFirstLoginPasswordChange(userId: string): Promise<boolean> {
+  if (!userId || userId.startsWith('guest_')) return false;
+
+  const localKey = `${FIRST_LOGIN_PW_KEY_PREFIX}${userId}`;
+  const dismissedLocally = typeof window !== 'undefined' && localStorage.getItem(localKey) === '1';
+
+  try {
+    if (isSupabaseConfigured && supabase) {
+      const { data } = await supabase.auth.getUser();
+      const meta = data?.user?.user_metadata || {};
+      if (meta.password_changed_at) {
+        if (typeof window !== 'undefined') localStorage.setItem(localKey, '1');
+        return false;
+      }
+      if (meta.must_change_password === true) {
+        return !dismissedLocally;
+      }
+    }
+  } catch (e) {
+    console.warn('[checkNeedsFirstLoginPasswordChange] note:', e);
+  }
+
+  return !dismissedLocally;
+}
+
+/**
+ * Đánh dấu người dùng đã chọn "Để sau" hoặc hoàn tất bước nhắc đổi mật khẩu lần đầu
+ */
+export function dismissFirstLoginPasswordPrompt(userId: string): void {
+  if (!userId || typeof window === 'undefined') return;
+  localStorage.setItem(`${FIRST_LOGIN_PW_KEY_PREFIX}${userId}`, '1');
+}
+
+/**
+ * Đổi mật khẩu tài khoản người dùng đang đăng nhập trên Supabase Auth.
+ * Nếu truyền currentPassword, sẽ xác thực mật khẩu hiện tại trước bằng isolated client.
+ */
+export async function changeUserPassword(
+  newPassword: string,
+  currentPassword?: string
+): Promise<void> {
+  checkSupabase();
+  const cleanNew = (newPassword || '').trim();
+  if (cleanNew.length < 6) {
+    throw new Error('Mật khẩu mới phải có ít nhất 6 ký tự.');
+  }
+
+  const { data: userData, error: userErr } = await supabase.auth.getUser();
+  if (userErr || !userData?.user) {
+    throw new Error('Phiên đăng nhập không hợp lệ. Vui lòng đăng nhập lại để đổi mật khẩu.');
+  }
+
+  const authUser = userData.user;
+
+  if (currentPassword !== undefined) {
+    const cleanCurr = currentPassword.trim();
+    if (!cleanCurr) {
+      throw new Error('Vui lòng nhập mật khẩu hiện tại.');
+    }
+    if (cleanCurr === cleanNew) {
+      throw new Error('Mật khẩu mới phải khác mật khẩu hiện tại.');
+    }
+    if (authUser.email) {
+      const isolated = createIsolatedAuthClient();
+      const { error: verifyErr } = await isolated.auth.signInWithPassword({
+        email: authUser.email,
+        password: cleanCurr,
+      });
+      if (verifyErr) {
+        throw new Error('Mật khẩu hiện tại không chính xác.');
+      }
+    }
+  }
+
+  const { error: updateErr } = await supabase.auth.updateUser({
+    password: cleanNew,
+    data: {
+      ...(authUser.user_metadata || {}),
+      must_change_password: false,
+      password_changed_at: new Date().toISOString(),
+    },
+  });
+
+  if (updateErr) {
+    throw new Error(updateErr.message || 'Không thể cập nhật mật khẩu mới.');
+  }
+
+  if (authUser.id) {
+    dismissFirstLoginPasswordPrompt(authUser.id);
+  }
+}
+
+/**
+ * Cập nhật thông tin cá nhân cơ bản (SĐT, Phòng nhận mặc định, Phòng ban) của chính user
+ */
+export async function updateMyProfile(
+  userId: string,
+  updates: {
+    phoneNumber?: string;
+    defaultRoom?: string;
+    department?: string;
+  }
+): Promise<UserProfile> {
+  checkSupabase();
+  const payload: Record<string, any> = {};
+  if (updates.phoneNumber !== undefined) payload.phone_number = updates.phoneNumber.trim();
+  if (updates.defaultRoom !== undefined) payload.default_room = updates.defaultRoom.trim();
+  if (updates.department !== undefined) payload.department = updates.department.trim();
+
+  const { data, error } = await supabase
+    .from('users')
+    .update(payload)
+    .eq('id', userId)
+    .select()
+    .single();
+
+  if (error) {
+    throw new Error(error.message || 'Không thể cập nhật thông tin cá nhân.');
+  }
+
+  const mapped = mapUser(data);
+  setCachedUserProfile(mapped);
+  return mapped;
+}
+
 export async function signUp(
   email: string,
   password: string,
@@ -752,6 +885,7 @@ export async function createUserByAdmin(
         data: {
           full_name: params.name.trim(),
           role: params.role,
+          must_change_password: true,
         },
       },
     });
@@ -929,6 +1063,7 @@ export async function bulkCreateUsersByAdmin(
             data: {
               full_name: cleanName,
               role,
+              must_change_password: true,
             },
           },
         });

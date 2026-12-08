@@ -13,6 +13,12 @@ import {
   getSitePaymentQrUrl,
   downloadQrImage,
   fetchOrderWithItems,
+  checkNeedsFirstLoginPasswordChange,
+  dismissFirstLoginPasswordPrompt,
+  changeUserPassword,
+  updateMyProfile,
+  fetchWalletTransactions,
+  type WalletTransaction,
   type UserProfile,
   type MenuItem,
   type Order,
@@ -61,6 +67,15 @@ import {
   Download,
   ZoomIn,
   Maximize2,
+  User,
+  KeyRound,
+  Eye,
+  EyeOff,
+  Lock,
+  Phone,
+  Mail,
+  History,
+  Save,
 } from 'lucide-react';
 
 interface Props {
@@ -96,7 +111,142 @@ export function OrderHome({
   onExitGuest,
   onSwitchSite,
 }: Props) {
-  const [tab, setTab] = useState<'menu' | 'orders'>('menu');
+  const [tab, setTab] = useState<'menu' | 'orders' | 'account'>('menu');
+
+  // Popup đổi mật khẩu lần đầu đăng nhập
+  const [showFirstLoginPasswordModal, setShowFirstLoginPasswordModal] = useState(false);
+  const [firstLoginNewPwd, setFirstLoginNewPwd] = useState('');
+  const [firstLoginConfirmPwd, setFirstLoginConfirmPwd] = useState('');
+  const [showFirstLoginPwd, setShowFirstLoginPwd] = useState(false);
+  const [firstLoginPwdLoading, setFirstLoginPwdLoading] = useState(false);
+  const [firstLoginPwdError, setFirstLoginPwdError] = useState<string | null>(null);
+
+  // State cho tab Quản lý tài khoản cá nhân
+  const [accountCurrPwd, setAccountCurrPwd] = useState('');
+  const [accountNewPwd, setAccountNewPwd] = useState('');
+  const [accountConfirmPwd, setAccountConfirmPwd] = useState('');
+  const [showAccountPwd, setShowAccountPwd] = useState(false);
+  const [accountPwdLoading, setAccountPwdLoading] = useState(false);
+  const [accountPwdFeedback, setAccountPwdFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const [profilePhone, setProfilePhone] = useState(currentUser.phoneNumber || '');
+  const [profileDept, setProfileDept] = useState(currentUser.department || '');
+  const [profileRoom, setProfileRoom] = useState(currentUser.defaultRoom || '');
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
+  const [profileFeedback, setProfileFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const [walletTxs, setWalletTxs] = useState<WalletTransaction[]>([]);
+  const [isLoadingWalletTxs, setIsLoadingWalletTxs] = useState(false);
+
+  // Đồng bộ form hồ sơ khi currentUser thay đổi
+  useEffect(() => {
+    setProfilePhone(currentUser.phoneNumber || '');
+    setProfileDept(currentUser.department || '');
+    setProfileRoom(currentUser.defaultRoom || '');
+  }, [currentUser.id, currentUser.phoneNumber, currentUser.department, currentUser.defaultRoom]);
+
+  // Kiểm tra hiển thị popup đổi mật khẩu lần đầu đăng nhập
+  useEffect(() => {
+    if (isGuest || !currentUser?.id) return;
+    let active = true;
+    checkNeedsFirstLoginPasswordChange(currentUser.id)
+      .then((needs) => {
+        if (active && needs) {
+          setShowFirstLoginPasswordModal(true);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isGuest, currentUser?.id]);
+
+  // Tải lịch sử biến động ví khi mở tab Tài khoản cá nhân
+  useEffect(() => {
+    if (isGuest || tab !== 'account' || !currentUser?.id) return;
+    setIsLoadingWalletTxs(true);
+    fetchWalletTransactions(currentUser.id)
+      .then((txs) => setWalletTxs(txs || []))
+      .catch(() => setWalletTxs([]))
+      .finally(() => setIsLoadingWalletTxs(false));
+  }, [isGuest, tab, currentUser?.id]);
+
+  const handleFirstLoginPasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFirstLoginPwdError(null);
+    if (firstLoginNewPwd.trim().length < 6) {
+      setFirstLoginPwdError('Mật khẩu mới phải có ít nhất 6 ký tự.');
+      return;
+    }
+    if (firstLoginNewPwd !== firstLoginConfirmPwd) {
+      setFirstLoginPwdError('Mật khẩu xác nhận không khớp.');
+      return;
+    }
+    setFirstLoginPwdLoading(true);
+    try {
+      await changeUserPassword(firstLoginNewPwd);
+      setShowFirstLoginPasswordModal(false);
+      setFirstLoginNewPwd('');
+      setFirstLoginConfirmPwd('');
+      setMessage({
+        type: 'ok',
+        text: 'Đã đổi mật khẩu mới thành công! Tài khoản của bạn đã được bảo mật.',
+      });
+    } catch (err: any) {
+      setFirstLoginPwdError(err?.message || 'Không thể đổi mật khẩu lúc này.');
+    } finally {
+      setFirstLoginPwdLoading(false);
+    }
+  };
+
+  const handleAccountPasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAccountPwdFeedback(null);
+    if (!accountCurrPwd.trim()) {
+      setAccountPwdFeedback({ type: 'err', text: 'Vui lòng nhập mật khẩu hiện tại.' });
+      return;
+    }
+    if (accountNewPwd.trim().length < 6) {
+      setAccountPwdFeedback({ type: 'err', text: 'Mật khẩu mới phải có ít nhất 6 ký tự.' });
+      return;
+    }
+    if (accountNewPwd !== accountConfirmPwd) {
+      setAccountPwdFeedback({ type: 'err', text: 'Mật khẩu xác nhận không khớp.' });
+      return;
+    }
+    setAccountPwdLoading(true);
+    try {
+      await changeUserPassword(accountNewPwd, accountCurrPwd);
+      setAccountCurrPwd('');
+      setAccountNewPwd('');
+      setAccountConfirmPwd('');
+      setAccountPwdFeedback({ type: 'ok', text: 'Đổi mật khẩu thành công!' });
+    } catch (err: any) {
+      setAccountPwdFeedback({ type: 'err', text: err?.message || 'Đổi mật khẩu thất bại.' });
+    } finally {
+      setAccountPwdLoading(false);
+    }
+  };
+
+  const handleSaveMyProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setProfileFeedback(null);
+    setIsSavingProfile(true);
+    try {
+      const updated = await updateMyProfile(currentUser.id, {
+        phoneNumber: profilePhone,
+        department: profileDept,
+        defaultRoom: profileRoom,
+      });
+      onUserUpdate?.(updated);
+      if (profileRoom.trim()) setRoomNumber(profileRoom.trim());
+      setProfileFeedback({ type: 'ok', text: 'Đã lưu cập nhật thông tin cá nhân!' });
+    } catch (err: any) {
+      setProfileFeedback({ type: 'err', text: err?.message || 'Không thể cập nhật thông tin.' });
+    } finally {
+      setIsSavingProfile(false);
+    }
+  };
   const [cart, setCart] = useState<Record<string, number>>({});
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [isCategoryWrap, setIsCategoryWrap] = useState(false);
@@ -864,7 +1014,7 @@ export function OrderHome({
         )}
 
         {/* Main Tabs */}
-        <div className="flex items-center gap-2 border-b border-slate-200 pb-3 mb-5">
+        <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3 mb-5">
           <button
             onClick={() => setTab('menu')}
             className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-semibold text-sm transition cursor-pointer ${
@@ -907,6 +1057,20 @@ export function OrderHome({
               </span>
             )}
           </button>
+
+          {!isGuest && (
+            <button
+              onClick={() => setTab('account')}
+              className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-semibold text-sm transition cursor-pointer ${
+                tab === 'account'
+                  ? 'bg-teal-700 text-white shadow-sm'
+                  : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+              }`}
+            >
+              <User className="w-4 h-4" />
+              <span>Tài khoản cá nhân</span>
+            </button>
+          )}
         </div>
 
         {/* ================= TAB 1: MENU ================= */}
@@ -1360,6 +1524,430 @@ export function OrderHome({
             )}
           </div>
         )}
+
+        {/* ================= TAB 3: TÀI KHOẢN CÁ NHÂN ================= */}
+        {tab === 'account' && !isGuest && (() => {
+          const walletRemaining = Number(currentUser.walletBalance || 0);
+          const walletAllowance = Number(currentUser.monthlyAllowance || 0);
+          const nonCancelledOrders = orders.filter((o) => o.status !== 'cancelled');
+          const totalOrdersSpent = nonCancelledOrders.reduce((sum, o) => sum + Number(o.totalAmount || 0), 0);
+          const walletUsed =
+            walletAllowance > 0
+              ? Math.max(0, walletAllowance - walletRemaining)
+              : totalOrdersSpent;
+          const usedPercent =
+            walletAllowance > 0
+              ? Math.min(100, Math.round((walletUsed / walletAllowance) * 100))
+              : 0;
+
+          return (
+            <div className="space-y-5">
+              {/* 1. Tổng quan Ví suất ăn */}
+              <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-2xs space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-10 h-10 rounded-xl bg-teal-50 border border-teal-200 text-teal-700 flex items-center justify-center">
+                      <Wallet className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
+                        Ví Suất Ăn Cá Nhân
+                      </h3>
+                      <p className="text-xs text-slate-500">
+                        Theo dõi số dư hiện tại, chi tiêu trong tháng và lịch sử giao dịch ví
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleManualRefresh}
+                    className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-xl flex items-center gap-1.5 cursor-pointer transition"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
+                    <span>Cập nhật số dư</span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="p-4 rounded-2xl bg-gradient-to-br from-teal-600 to-emerald-600 text-white shadow-sm">
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-teal-100">
+                      Số dư ví còn lại
+                    </p>
+                    <p className="text-2xl font-black font-mono mt-1">{formatVnd(walletRemaining)}</p>
+                    <p className="text-[11px] text-teal-100 mt-1">Sẵn sàng dùng để đặt món</p>
+                  </div>
+
+                  <div className="p-4 rounded-2xl bg-amber-50/80 border border-amber-200">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-amber-800">
+                      Số tiền đã sử dụng
+                    </p>
+                    <p className="text-2xl font-black font-mono text-amber-900 mt-1">
+                      {formatVnd(walletUsed)}
+                    </p>
+                    <p className="text-[11px] text-amber-700 mt-1">
+                      {nonCancelledOrders.length} đơn hợp lệ (tổng đơn: {formatVnd(totalOrdersSpent)})
+                    </p>
+                  </div>
+
+                  <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
+                      Hạn mức ví tháng
+                    </p>
+                    <p className="text-2xl font-black font-mono text-slate-900 mt-1">
+                      {formatVnd(walletAllowance)}
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      Đã dùng {usedPercent}% hạn mức tháng
+                    </p>
+                  </div>
+                </div>
+
+                {walletAllowance > 0 && (
+                  <div className="space-y-1.5 pt-1">
+                    <div className="flex justify-between text-[11px] font-semibold text-slate-600">
+                      <span>Tỷ lệ sử dụng hạn mức ví</span>
+                      <span className="font-mono">{usedPercent}%</span>
+                    </div>
+                    <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden border border-slate-200">
+                      <div
+                        className={`h-full transition-all duration-300 ${
+                          usedPercent >= 90
+                            ? 'bg-rose-500'
+                            : usedPercent >= 70
+                            ? 'bg-amber-500'
+                            : 'bg-teal-600'
+                        }`}
+                        style={{ width: `${usedPercent}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* 2. Thông tin cá nhân + Đổi mật khẩu */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                {/* Hồ sơ cá nhân */}
+                <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-2xs space-y-4">
+                  <div className="flex items-center gap-3 pb-3 border-b border-slate-100">
+                    <div className="w-12 h-12 rounded-2xl bg-teal-700 text-white font-black text-lg flex items-center justify-center shrink-0">
+                      {(currentUser.name || 'U').trim().charAt(0).toUpperCase()}
+                    </div>
+                    <div className="min-w-0">
+                      <h4 className="text-sm font-extrabold text-slate-900 truncate">
+                        {currentUser.name}
+                      </h4>
+                      <p className="text-xs text-slate-500 flex items-center gap-1 truncate">
+                        <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        <span className="truncate">{currentUser.email}</span>
+                      </p>
+                      <span className="inline-block mt-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                        {currentUser.roleTitle || 'Cán bộ / Giáo viên'} · Đang hoạt động
+                      </span>
+                    </div>
+                  </div>
+
+                  <form onSubmit={handleSaveMyProfile} className="space-y-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Số điện thoại
+                      </label>
+                      <div className="relative">
+                        <Phone className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                        <input
+                          type="tel"
+                          value={profilePhone}
+                          onChange={(e) => setProfilePhone(e.target.value)}
+                          placeholder="VD: 0912345678"
+                          className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-teal-500"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Phòng ban / Đơn vị
+                      </label>
+                      <div className="relative">
+                        <Building2 className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                        <input
+                          type="text"
+                          value={profileDept}
+                          onChange={(e) => setProfileDept(e.target.value)}
+                          placeholder="VD: Tổ Toán - Tin"
+                          className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-teal-500"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Phòng nhận suất ăn mặc định
+                      </label>
+                      <div className="relative">
+                        <MapPin className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                        <input
+                          type="text"
+                          value={profileRoom}
+                          onChange={(e) => setProfileRoom(e.target.value)}
+                          placeholder="VD: P.302"
+                          className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-teal-500"
+                        />
+                      </div>
+                    </div>
+
+                    {profileFeedback && (
+                      <div
+                        className={`p-2.5 rounded-xl text-xs font-medium ${
+                          profileFeedback.type === 'ok'
+                            ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                            : 'bg-rose-50 text-rose-800 border border-rose-200'
+                        }`}
+                      >
+                        {profileFeedback.text}
+                      </div>
+                    )}
+
+                    <button
+                      type="submit"
+                      disabled={isSavingProfile}
+                      className="w-full py-2.5 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-bold rounded-xl flex items-center justify-center gap-1.5 cursor-pointer transition"
+                    >
+                      {isSavingProfile ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Save className="w-4 h-4" />
+                      )}
+                      <span>Lưu thông tin cá nhân</span>
+                    </button>
+                  </form>
+                </div>
+
+                {/* Đổi mật khẩu */}
+                <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-2xs space-y-4">
+                  <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+                    <div className="flex items-center gap-2.5">
+                      <div className="w-9 h-9 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-700 flex items-center justify-center">
+                        <KeyRound className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <h4 className="text-sm font-extrabold text-slate-900">Đổi Mật Khẩu</h4>
+                        <p className="text-[11px] text-slate-500">
+                          Nên sử dụng mật khẩu mạnh từ 6 ký tự trở lên
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowAccountPwd((v) => !v)}
+                      className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
+                      title={showAccountPwd ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                    >
+                      {showAccountPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+
+                  <form onSubmit={handleAccountPasswordSubmit} className="space-y-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Mật khẩu hiện tại
+                      </label>
+                      <div className="relative">
+                        <Lock className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                        <input
+                          type={showAccountPwd ? 'text' : 'password'}
+                          value={accountCurrPwd}
+                          onChange={(e) => setAccountCurrPwd(e.target.value)}
+                          placeholder="Nhập mật khẩu đang sử dụng"
+                          className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Mật khẩu mới
+                      </label>
+                      <div className="relative">
+                        <KeyRound className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                        <input
+                          type={showAccountPwd ? 'text' : 'password'}
+                          value={accountNewPwd}
+                          onChange={(e) => setAccountNewPwd(e.target.value)}
+                          placeholder="Tối thiểu 6 ký tự"
+                          className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Xác nhận mật khẩu mới
+                      </label>
+                      <div className="relative">
+                        <KeyRound className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                        <input
+                          type={showAccountPwd ? 'text' : 'password'}
+                          value={accountConfirmPwd}
+                          onChange={(e) => setAccountConfirmPwd(e.target.value)}
+                          placeholder="Nhập lại mật khẩu mới"
+                          className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </div>
+                    </div>
+
+                    {accountPwdFeedback && (
+                      <div
+                        className={`p-2.5 rounded-xl text-xs font-medium ${
+                          accountPwdFeedback.type === 'ok'
+                            ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                            : 'bg-rose-50 text-rose-800 border border-rose-200'
+                        }`}
+                      >
+                        {accountPwdFeedback.text}
+                      </div>
+                    )}
+
+                    <button
+                      type="submit"
+                      disabled={accountPwdLoading}
+                      className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold rounded-xl flex items-center justify-center gap-1.5 cursor-pointer transition shadow-sm shadow-indigo-600/20"
+                    >
+                      {accountPwdLoading ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <KeyRound className="w-4 h-4" />
+                      )}
+                      <span>Cập nhật mật khẩu mới</span>
+                    </button>
+                  </form>
+                </div>
+              </div>
+
+              {/* 3. Lịch sử đặt món gần đây & Biến động ví */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                {/* Lịch sử đặt món gần đây */}
+                <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-2xs space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
+                      <ShoppingBag className="w-4 h-4 text-teal-600" />
+                      <span>Đơn đặt gần đây ({orders.length})</span>
+                    </h4>
+                    <button
+                      type="button"
+                      onClick={() => setTab('orders')}
+                      className="text-xs font-bold text-teal-700 hover:text-teal-800 flex items-center gap-1 cursor-pointer"
+                    >
+                      <span>Xem tất cả</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  {orders.length === 0 ? (
+                    <p className="text-xs text-slate-400 py-6 text-center">
+                      Bạn chưa có đơn đặt suất ăn nào.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-slate-100">
+                      {orders.slice(0, 5).map((ord) => {
+                        const items = getOrderDisplayItems(ord, menu);
+                        const summary = items.map((it) => `${it.quantity}x ${it.name}`).join(', ');
+                        return (
+                          <div key={ord.id} className="py-2.5 flex items-start justify-between gap-3">
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="font-mono text-xs font-bold text-slate-900">
+                                  #{ord.orderCode}
+                                </span>
+                                <span className="text-[10px] text-slate-400">
+                                  {ord.targetDate} · {ord.pickupTime || '11:30'}
+                                </span>
+                              </div>
+                              <p className="text-xs text-slate-600 truncate mt-0.5">{summary}</p>
+                            </div>
+                            <div className="text-right shrink-0">
+                              <p className="font-mono text-xs font-extrabold text-slate-900">
+                                {formatVnd(ord.totalAmount)}
+                              </p>
+                              <span
+                                className={`inline-block text-[10px] font-bold px-1.5 py-0.5 rounded-full ${
+                                  ord.status === 'cancelled'
+                                    ? 'bg-rose-50 text-rose-700'
+                                    : ord.status === 'completed'
+                                    ? 'bg-emerald-50 text-emerald-700'
+                                    : 'bg-teal-50 text-teal-700'
+                                }`}
+                              >
+                                {ord.status === 'cancelled'
+                                  ? 'Đã hủy'
+                                  : ord.status === 'completed'
+                                  ? 'Hoàn tất'
+                                  : 'Đang xử lý'}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Lịch sử biến động ví */}
+                <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-2xs space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
+                      <History className="w-4 h-4 text-indigo-600" />
+                      <span>Biến động ví gần đây</span>
+                    </h4>
+                  </div>
+
+                  {isLoadingWalletTxs ? (
+                    <div className="py-6 flex items-center justify-center gap-2 text-xs text-slate-400">
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Đang tải lịch sử ví...</span>
+                    </div>
+                  ) : walletTxs.length === 0 ? (
+                    <p className="text-xs text-slate-400 py-6 text-center">
+                      Chưa có lịch sử biến động ví nào.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-slate-100 max-h-64 overflow-y-auto">
+                      {walletTxs.slice(0, 10).map((tx) => {
+                        const isCredit = tx.amount >= 0;
+                        return (
+                          <div key={tx.id} className="py-2.5 flex items-start justify-between gap-3">
+                            <div className="min-w-0">
+                              <p className="text-xs font-semibold text-slate-800 truncate">
+                                {tx.note || (isCredit ? 'Nạp / Hoàn tiền ví' : 'Thanh toán suất ăn')}
+                              </p>
+                              <p className="text-[10px] text-slate-400 mt-0.5">
+                                {tx.createdAt ? new Date(tx.createdAt).toLocaleString('vi-VN') : ''}
+                              </p>
+                            </div>
+                            <div className="text-right shrink-0">
+                              <p
+                                className={`font-mono text-xs font-extrabold ${
+                                  isCredit ? 'text-emerald-700' : 'text-rose-600'
+                                }`}
+                              >
+                                {isCredit ? '+' : ''}
+                                {formatVnd(tx.amount)}
+                              </p>
+                              {tx.balanceAfter !== undefined && (
+                                <p className="text-[10px] font-mono text-slate-400">
+                                  Còn: {formatVnd(tx.balanceAfter)}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
       </main>
 
       {/* Floating Bottom Cart Bar (Sticky when cart has items) */}
@@ -2186,6 +2774,119 @@ export function OrderHome({
           </div>
         );
       })()}
+
+      {/* ================= POPUP ĐỔI MẬT KHẨU LẦN ĐẦU ĐĂNG NHẬP ================= */}
+      {showFirstLoginPasswordModal && !isGuest && (
+        <div className="fixed inset-0 z-50 bg-slate-900/65 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-md w-full overflow-hidden shadow-2xl border border-slate-200 animate-in fade-in zoom-in-95 duration-200">
+            <div className="bg-gradient-to-r from-teal-700 to-emerald-700 text-white px-5 py-4 flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-xl bg-white/15 flex items-center justify-center">
+                  <KeyRound className="w-5 h-5 text-white" />
+                </div>
+                <div>
+                  <h3 className="font-extrabold text-sm">Đổi mật khẩu lần đầu đăng nhập</h3>
+                  <p className="text-[11px] text-teal-100">
+                    Xin chào {currentUser.name}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  dismissFirstLoginPasswordPrompt(currentUser.id);
+                  setShowFirstLoginPasswordModal(false);
+                }}
+                className="p-1.5 text-teal-100 hover:text-white rounded-lg cursor-pointer"
+                title="Để sau"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleFirstLoginPasswordSubmit} className="p-5 space-y-4">
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Để bảo vệ tài khoản và số dư ví suất ăn của bạn, vui lòng đặt mật khẩu cá nhân mới (tối thiểu <strong>6 ký tự</strong>). Bạn cũng có thể đổi lại bất kỳ lúc nào trong mục <strong>Tài khoản cá nhân</strong>.
+              </p>
+
+              {firstLoginPwdError && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 font-medium flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{firstLoginPwdError}</span>
+                </div>
+              )}
+
+              <div className="space-y-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Mật khẩu mới
+                  </label>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type={showFirstLoginPwd ? 'text' : 'password'}
+                      value={firstLoginNewPwd}
+                      onChange={(e) => setFirstLoginNewPwd(e.target.value)}
+                      placeholder="Nhập mật khẩu mới (tối thiểu 6 ký tự)"
+                      autoFocus
+                      className="w-full pl-9 pr-10 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-teal-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowFirstLoginPwd((v) => !v)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    >
+                      {showFirstLoginPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Xác nhận mật khẩu mới
+                  </label>
+                  <div className="relative">
+                    <KeyRound className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type={showFirstLoginPwd ? 'text' : 'password'}
+                      value={firstLoginConfirmPwd}
+                      onChange={(e) => setFirstLoginConfirmPwd(e.target.value)}
+                      placeholder="Nhập lại mật khẩu mới"
+                      className="w-full pl-9 pr-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-teal-500"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={firstLoginPwdLoading}
+                  onClick={() => {
+                    dismissFirstLoginPasswordPrompt(currentUser.id);
+                    setShowFirstLoginPasswordModal(false);
+                  }}
+                  className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl cursor-pointer transition"
+                >
+                  Để sau
+                </button>
+                <button
+                  type="submit"
+                  disabled={firstLoginPwdLoading}
+                  className="flex-1 py-2.5 bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white text-xs font-extrabold rounded-xl shadow-md shadow-teal-600/20 flex items-center justify-center gap-2 cursor-pointer transition"
+                >
+                  {firstLoginPwdLoading ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="w-4 h-4" />
+                  )}
+                  <span>Đổi mật khẩu ngay</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
