@@ -227,7 +227,7 @@ export function renderTicketToCanvasImage(
   const isK58 = paperSize === 'k58';
   // Chuẩn số điểm in nhiệt ở độ phân giải 203 DPI: K80 = 576 dots, K58 = 384 dots
   const width = isK58 ? 384 : 576;
-  const padX = isK58 ? 14 : 22;
+  const padX = isK58 ? 8 : 12;
   const contentWidth = width - padX * 2;
   const s = isK58 ? 0.75 : 1;
 
@@ -284,7 +284,7 @@ export function renderTicketToCanvasImage(
   let y = 0;
 
   function addDashedLine() {
-    y += 10 * s;
+    y += 5 * s;
     const lineY = y;
     drawList.push((c) => {
       c.save();
@@ -297,7 +297,7 @@ export function renderTicketToCanvasImage(
       c.stroke();
       c.restore();
     });
-    y += 12 * s;
+    y += 6 * s;
   }
 
   function addSolidLine(lineWidth = 1) {
@@ -462,32 +462,36 @@ export function renderTicketToCanvasImage(
 
   // 3. NỘI DUNG MÓN ĂN
   if (ticketType === 'total') {
-    // === BILL TỔNG: Tên món full dòng + hàng riêng SL | ĐƠN GIÁ | T.TIỀN cỡ lớn, tách rõ ràng, có line phân cách từng món ===
-    const colHeaderFont = `800 ${Math.round(15 * s)}px ${fontSans}`;
-    const headerY = y + 15 * s;
-    const colQtyX = padX + 4 * s;
-    const colPriceRightX = padX + Math.round(contentWidth * 0.62);
+    // === BILL TỔNG: Chung 1 dòng TÊN MÓN | SL | Đ.GIÁ | T.TIỀN — chữ SL & Đ.GIÁ to rõ, tách cột không dính nhau, có line phân cách ===
+    const colHeaderFont = `800 ${Math.round(14 * s)}px ${fontSans}`;
+    const headerY = y + 14 * s;
     const colSubtotalRightX = width - padX;
+    const colPriceRightX = width - padX - Math.round(104 * s);
+    const colQtyCenterX = width - padX - Math.round(224 * s);
+    const colNameMaxW = Math.max(120 * s, contentWidth - Math.round(256 * s));
 
     drawList.push((c) => {
       c.font = colHeaderFont;
       c.fillStyle = '#000000';
       c.textAlign = 'left';
-      c.fillText('TÊN MÓN / SL', colQtyX, headerY);
+      c.fillText('TÊN MÓN', padX, headerY);
+
+      c.textAlign = 'center';
+      c.fillText('SL', colQtyCenterX, headerY);
 
       c.textAlign = 'right';
-      c.fillText('ĐƠN GIÁ', colPriceRightX, headerY);
+      c.fillText('Đ.GIÁ', colPriceRightX, headerY);
 
       c.textAlign = 'right';
       c.fillText('T.TIỀN', colSubtotalRightX, headerY);
     });
-    y += 22 * s;
+    y += 19 * s;
     addSolidLine(1.5);
 
-    const itemNameFont = `800 ${Math.round(18 * s)}px ${fontSans}`;
-    const qtyLargeFont = `900 ${Math.round(21 * s)}px ${fontMono}`;
-    const priceLargeFont = `800 ${Math.round(19 * s)}px ${fontMono}`;
-    const subtotalLargeFont = `900 ${Math.round(20 * s)}px ${fontMono}`;
+    const itemNameFont = `800 ${Math.round(17 * s)}px ${fontSans}`;
+    const qtyLargeFont = `900 ${Math.round(20 * s)}px ${fontMono}`;
+    const priceLargeFont = `800 ${Math.round(18 * s)}px ${fontMono}`;
+    const subtotalLargeFont = `900 ${Math.round(18 * s)}px ${fontMono}`;
 
     const displayItems: TicketItem[] =
       ticket.items && ticket.items.length > 0
@@ -503,45 +507,51 @@ export function renderTicketToCanvasImage(
 
     displayItems.forEach((it, idx) => {
       const name = it.name || 'Suất ăn Căn tin';
-      const qtyStr = `SL: ${it.quantity}`;
-      const priceStr = `${(it.price || 0).toLocaleString('vi-VN')}đ`;
-      const subtotalStr = `${((it.price || 0) * (it.quantity || 1)).toLocaleString('vi-VN')}đ`;
+      const qtyStr = `${it.quantity}`;
+      const priceStr = (it.price || 0).toLocaleString('vi-VN');
+      const subtotalStr = ((it.price || 0) * (it.quantity || 1)).toLocaleString('vi-VN');
 
-      // Dòng 1: Tên món ăn full chiều rộng (không bị cắt hay dính vào cột số)
-      const lines = wrap(`${idx + 1}. ${name}`, contentWidth, itemNameFont);
-      for (const line of lines) {
-        const lineY = y + 18 * s;
+      const lines = wrap(name, colNameMaxW, itemNameFont);
+      const firstLine = lines[0] || '';
+      const rowY = y + 19 * s;
+
+      drawList.push((c) => {
+        c.fillStyle = '#000000';
+
+        c.font = itemNameFont;
+        c.textAlign = 'left';
+        c.fillText(firstLine, padX, rowY);
+
+        c.font = qtyLargeFont;
+        c.textAlign = 'center';
+        c.fillText(qtyStr, colQtyCenterX, rowY);
+
+        c.font = priceLargeFont;
+        c.textAlign = 'right';
+        c.fillText(priceStr, colPriceRightX, rowY);
+
+        c.font = subtotalLargeFont;
+        c.textAlign = 'right';
+        c.fillText(subtotalStr, colSubtotalRightX, rowY);
+      });
+      y += 23 * s;
+
+      // Chỉ xuống dòng phần tên món dư nếu tên món quá dài
+      for (let i = 1; i < lines.length; i++) {
+        const extraLine = lines[i];
+        const extraY = y + 16 * s;
         drawList.push((c) => {
           c.font = itemNameFont;
           c.textAlign = 'left';
           c.fillStyle = '#000000';
-          c.fillText(line, padX, lineY);
+          c.fillText(extraLine, padX, extraY);
         });
-        y += 23 * s;
+        y += 20 * s;
       }
-
-      // Dòng 2: 3 cột SL | ĐƠN GIÁ | T.TIỀN tách biệt hoàn toàn, chữ to rõ
-      const numRowY = y + 20 * s;
-      drawList.push((c) => {
-        c.fillStyle = '#000000';
-
-        c.font = qtyLargeFont;
-        c.textAlign = 'left';
-        c.fillText(qtyStr, colQtyX, numRowY);
-
-        c.font = priceLargeFont;
-        c.textAlign = 'right';
-        c.fillText(priceStr, colPriceRightX, numRowY);
-
-        c.font = subtotalLargeFont;
-        c.textAlign = 'right';
-        c.fillText(subtotalStr, colSubtotalRightX, numRowY);
-      });
-      y += 26 * s;
 
       // Line phân cách rõ giữa các món để không bị nhìn nhầm
       if (idx < displayItems.length - 1) {
-        y += 4 * s;
+        y += 3 * s;
         const sepY = y;
         drawList.push((c) => {
           c.save();
@@ -554,7 +564,7 @@ export function renderTicketToCanvasImage(
           c.stroke();
           c.restore();
         });
-        y += 6 * s;
+        y += 4 * s;
       }
     });
 
@@ -780,7 +790,7 @@ export function renderTestTicketToCanvasImage(
   let y = 0;
 
   function addDashedLine() {
-    y += 10 * s;
+    y += 5 * s;
     const lineY = y;
     drawList.push((c) => {
       c.save();
@@ -793,7 +803,7 @@ export function renderTestTicketToCanvasImage(
       c.stroke();
       c.restore();
     });
-    y += 12 * s;
+    y += 6 * s;
   }
 
   // Header
@@ -890,10 +900,9 @@ const GS = '\x1D';
 
 /**
  * Lệnh ESC/POS đẩy giấy gọn tối đa và cắt giấy:
- * - \n\n (2 dòng vừa đủ qua dao cắt, giảm tối đa khoảng trắng đầu bill kế tiếp)
- * - \x1DV\x01 (GS V 1): Cắt giấy một phần (Partial Cut) chuẩn POS.
+ * - \n (1 dòng tối thiểu) + \x1DV\x01 (Partial Cut) để cắt sát đuôi và giảm tối đa giấy trắng đầu tờ kế tiếp.
  */
-export const ESC_POS_FEED_AND_CUT = '\n\n\x1DV\x01';
+export const ESC_POS_FEED_AND_CUT = '\n\x1DV\x01';
 
 const CMD = {
   INIT: `${ESC}@`,
@@ -1086,6 +1095,13 @@ export async function printTicketAsImageToPrinter(
       const rawPrintData = [
         {
           type: 'raw',
+          format: 'command',
+          flavor: 'plain',
+          data: '\x1B@\x1B3\x00',
+          options: { encoding: 'UTF-8' },
+        },
+        {
+          type: 'raw',
           format: 'image',
           flavor: 'base64',
           data: dataUrl,
@@ -1121,7 +1137,8 @@ export async function printTicketAsImageToPrinter(
         const pixelConfig = qz.configs.create(cleanPrinter, {
           scaleContent: false,
           rasterize: true,
-          margins: 0,
+          units: 'mm',
+          margins: { top: 0, right: 0, bottom: 0, left: 0 },
         });
         const pixelPrintData = [
           {
@@ -1269,7 +1286,8 @@ export async function printTestTicket(
         const pixelConfig = qz.configs.create(cleanPrinter, {
           scaleContent: false,
           rasterize: true,
-          margins: 0,
+          units: 'mm',
+          margins: { top: 0, right: 0, bottom: 0, left: 0 },
         });
         await qz.print(pixelConfig, [
           {
@@ -1654,7 +1672,7 @@ export function renderConsolidatedTicketToCanvasImage(
   let y = 0;
 
   function addDashedLine() {
-    y += 10 * s;
+    y += 5 * s;
     const lineY = y;
     drawList.push((c) => {
       c.save();
@@ -1667,7 +1685,7 @@ export function renderConsolidatedTicketToCanvasImage(
       c.stroke();
       c.restore();
     });
-    y += 12 * s;
+    y += 6 * s;
   }
 
   function addSolidLine(lineWidth = 1.5) {
@@ -1974,7 +1992,8 @@ export async function printConsolidatedTicketToPrinter(
         const pixelConfig = qz.configs.create(cleanPrinter, {
           scaleContent: false,
           rasterize: true,
-          margins: 0,
+          units: 'mm',
+          margins: { top: 0, right: 0, bottom: 0, left: 0 },
         });
         await qz.print(pixelConfig, [
           { type: 'pixel', format: 'image', flavor: 'base64', data: dataUrl },

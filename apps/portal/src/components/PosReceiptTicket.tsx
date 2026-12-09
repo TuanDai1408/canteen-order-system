@@ -155,31 +155,32 @@ export const PosReceiptTicket: React.FC<PosReceiptTicketProps> = ({
       {/* Items Table */}
       <div className="py-2 border-b border-dashed border-slate-400">
         {ticketType === 'total' ? (
-          // ================= BILL TỔNG: Tên món full dòng + hàng riêng SL | Đơn giá | T.Tiền cỡ lớn, có line phân cách từng món =================
+          // ================= BILL TỔNG: Chung 1 dòng TÊN MÓN | SL | Đ.GIÁ | T.TIỀN — SL & Đ.GIÁ lớn, tách cột, có line phân cách =================
           <div>
-            <div className="grid grid-cols-3 text-[11px] font-bold text-slate-700 mb-1.5 border-b border-slate-400 pb-1">
-              <span>Tên món / SL</span>
-              <span className="text-right">Đơn giá</span>
-              <span className="text-right">T.Tiền</span>
+            <div className="flex items-center text-[10px] font-extrabold text-slate-700 mb-1 border-b border-slate-400 pb-1 gap-1">
+              <span className="flex-1 min-w-0">Tên món</span>
+              <span className="w-8 text-center shrink-0">SL</span>
+              <span className={`${isK58 ? 'w-12' : 'w-16'} text-right shrink-0`}>Đ.Giá</span>
+              <span className={`${isK58 ? 'w-12' : 'w-16'} text-right shrink-0`}>T.Tiền</span>
             </div>
             <div className="divide-y divide-dashed divide-slate-400">
               {(items && items.length > 0
                 ? items
                 : [{ name: 'Suất ăn Căn tin', quantity: 1, price: order.totalAmount }]
               ).map((it, i) => (
-                <div key={i} className="py-1.5 space-y-1">
-                  <div className={`font-extrabold text-slate-900 whitespace-normal break-words leading-snug ${isK58 ? 'text-xs' : 'text-sm'}`}>
-                    {i + 1}. {it.name}
-                  </div>
-                  <div className={`grid grid-cols-3 items-baseline font-mono ${isK58 ? 'text-xs' : 'text-sm'}`}>
-                    <span className="font-black text-slate-900">SL: {it.quantity}</span>
-                    <span className="text-right font-bold text-slate-800">
-                      {formatPriceNum(it.price || 0)}
-                    </span>
-                    <span className="text-right font-black text-slate-900">
-                      {formatPriceNum((it.quantity || 1) * (it.price || 0))}
-                    </span>
-                  </div>
+                <div key={i} className="py-1.5 flex items-start gap-1 leading-snug">
+                  <span className={`flex-1 min-w-0 font-bold text-slate-900 whitespace-normal break-words ${isK58 ? 'text-[11px]' : 'text-xs'}`}>
+                    {it.name}
+                  </span>
+                  <span className={`w-8 text-center font-black font-mono text-slate-900 shrink-0 ${isK58 ? 'text-xs' : 'text-sm'}`}>
+                    {it.quantity}
+                  </span>
+                  <span className={`${isK58 ? 'w-12 text-[11px]' : 'w-16 text-xs'} text-right font-bold font-mono text-slate-800 shrink-0`}>
+                    {formatPriceNum(it.price || 0)}
+                  </span>
+                  <span className={`${isK58 ? 'w-12 text-[11px]' : 'w-16 text-xs'} text-right font-black font-mono text-slate-900 shrink-0`}>
+                    {formatPriceNum((it.quantity || 1) * (it.price || 0))}
+                  </span>
                 </div>
               ))}
             </div>
