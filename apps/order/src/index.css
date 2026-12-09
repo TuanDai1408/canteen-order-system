@@ -151,20 +151,20 @@
     color: #ffffff !important;
   }
 
-  /* K80 Roll (80mm width, 72mm printable width) - Cắt gọn lề đầu đuôi để tiết kiệm giấy */
+  /* K80 Roll (80mm width, 72mm printable width) - Sát mép trên (0mm) để tránh dư giấy đầu bill */
   .pos-receipt-ticket.pos-k80 {
     width: 72mm !important;
     max-width: 72mm !important;
-    padding: 0.5mm 2mm 1.5mm 2mm !important;
+    padding: 0 2mm 1mm 2mm !important;
     font-size: 11px !important;
     line-height: 1.3 !important;
   }
 
-  /* K58 Roll (58mm width, 48mm printable width) - Cắt gọn lề đầu đuôi để tiết kiệm giấy */
+  /* K58 Roll (58mm width, 48mm printable width) - Sát mép trên (0mm) */
   .pos-receipt-ticket.pos-k58 {
     width: 48mm !important;
     max-width: 48mm !important;
-    padding: 0.5mm 1.5mm 1.5mm 1.5mm !important;
+    padding: 0 1.5mm 1mm 1.5mm !important;
     font-size: 10px !important;
     line-height: 1.25 !important;
   }

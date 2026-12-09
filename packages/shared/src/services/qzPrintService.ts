@@ -281,7 +281,7 @@ export function renderTicketToCanvasImage(
 
   type DrawCmd = (c: CanvasRenderingContext2D) => void;
   const drawList: DrawCmd[] = [];
-  let y = 4 * s;
+  let y = 0;
 
   function addDashedLine() {
     y += 10 * s;
@@ -462,31 +462,32 @@ export function renderTicketToCanvasImage(
 
   // 3. NỘI DUNG MÓN ĂN
   if (ticketType === 'total') {
-    // === BILL TỔNG (Có cột SL, Đơn giá, T.Tiền) ===
-    const colHeaderFont = `bold ${Math.round(15 * s)}px ${fontSans}`;
+    // === BILL TỔNG: Tên món full dòng + hàng riêng SL | ĐƠN GIÁ | T.TIỀN cỡ lớn, tách rõ ràng, có line phân cách từng món ===
+    const colHeaderFont = `800 ${Math.round(15 * s)}px ${fontSans}`;
     const headerY = y + 15 * s;
+    const colQtyX = padX + 4 * s;
+    const colPriceRightX = padX + Math.round(contentWidth * 0.62);
+    const colSubtotalRightX = width - padX;
+
     drawList.push((c) => {
       c.font = colHeaderFont;
       c.fillStyle = '#000000';
       c.textAlign = 'left';
-      c.fillText('TÊN MÓN', padX, headerY);
-
-      c.textAlign = 'center';
-      c.fillText('SL', width - padX - 160 * s, headerY);
+      c.fillText('TÊN MÓN / SL', colQtyX, headerY);
 
       c.textAlign = 'right';
-      c.fillText('ĐƠN GIÁ', width - padX - 85 * s, headerY);
+      c.fillText('ĐƠN GIÁ', colPriceRightX, headerY);
 
       c.textAlign = 'right';
-      c.fillText('T.TIỀN', width - padX, headerY);
+      c.fillText('T.TIỀN', colSubtotalRightX, headerY);
     });
     y += 22 * s;
-    addSolidLine(1);
+    addSolidLine(1.5);
 
-    const itemNameFont = `bold ${Math.round(16 * s)}px ${fontSans}`;
-    const numFont = `${Math.round(15 * s)}px ${fontMono}`;
-    const numBoldFont = `bold ${Math.round(15 * s)}px ${fontMono}`;
-    const colNameMaxW = width - padX * 2 - 200 * s;
+    const itemNameFont = `800 ${Math.round(18 * s)}px ${fontSans}`;
+    const qtyLargeFont = `900 ${Math.round(21 * s)}px ${fontMono}`;
+    const priceLargeFont = `800 ${Math.round(19 * s)}px ${fontMono}`;
+    const subtotalLargeFont = `900 ${Math.round(20 * s)}px ${fontMono}`;
 
     const displayItems: TicketItem[] =
       ticket.items && ticket.items.length > 0
@@ -500,50 +501,62 @@ export function renderTicketToCanvasImage(
             },
           ];
 
-    for (const it of displayItems) {
+    displayItems.forEach((it, idx) => {
       const name = it.name || 'Suất ăn Căn tin';
-      const qtyStr = `${it.quantity}x`;
+      const qtyStr = `SL: ${it.quantity}`;
       const priceStr = `${(it.price || 0).toLocaleString('vi-VN')}đ`;
       const subtotalStr = `${((it.price || 0) * (it.quantity || 1)).toLocaleString('vi-VN')}đ`;
 
-      const lines = wrap(name, colNameMaxW, itemNameFont);
-      const itemY = y + 16 * s;
-      const firstLine = lines[0] || '';
-
-      drawList.push((c) => {
-        c.font = itemNameFont;
-        c.textAlign = 'left';
-        c.fillStyle = '#000000';
-        c.fillText(firstLine, padX, itemY);
-
-        c.font = numBoldFont;
-        c.textAlign = 'center';
-        c.fillText(qtyStr, width - padX - 160 * s, itemY);
-
-        c.font = numFont;
-        c.textAlign = 'right';
-        c.fillText(priceStr, width - padX - 85 * s, itemY);
-
-        c.font = numBoldFont;
-        c.textAlign = 'right';
-        c.fillText(subtotalStr, width - padX, itemY);
-      });
-      y += 21 * s;
-
-      // Các dòng tên món tiếp theo nếu tên dài
-      for (let i = 1; i < lines.length; i++) {
-        const extraLine = lines[i];
-        const extraY = y + 14 * s;
+      // Dòng 1: Tên món ăn full chiều rộng (không bị cắt hay dính vào cột số)
+      const lines = wrap(`${idx + 1}. ${name}`, contentWidth, itemNameFont);
+      for (const line of lines) {
+        const lineY = y + 18 * s;
         drawList.push((c) => {
           c.font = itemNameFont;
           c.textAlign = 'left';
           c.fillStyle = '#000000';
-          c.fillText(extraLine, padX + 8 * s, extraY);
+          c.fillText(line, padX, lineY);
         });
-        y += 19 * s;
+        y += 23 * s;
       }
-      y += 4 * s;
-    }
+
+      // Dòng 2: 3 cột SL | ĐƠN GIÁ | T.TIỀN tách biệt hoàn toàn, chữ to rõ
+      const numRowY = y + 20 * s;
+      drawList.push((c) => {
+        c.fillStyle = '#000000';
+
+        c.font = qtyLargeFont;
+        c.textAlign = 'left';
+        c.fillText(qtyStr, colQtyX, numRowY);
+
+        c.font = priceLargeFont;
+        c.textAlign = 'right';
+        c.fillText(priceStr, colPriceRightX, numRowY);
+
+        c.font = subtotalLargeFont;
+        c.textAlign = 'right';
+        c.fillText(subtotalStr, colSubtotalRightX, numRowY);
+      });
+      y += 26 * s;
+
+      // Line phân cách rõ giữa các món để không bị nhìn nhầm
+      if (idx < displayItems.length - 1) {
+        y += 4 * s;
+        const sepY = y;
+        drawList.push((c) => {
+          c.save();
+          c.beginPath();
+          c.setLineDash([4 * s, 3 * s]);
+          c.moveTo(padX, sepY);
+          c.lineTo(width - padX, sepY);
+          c.strokeStyle = '#000000';
+          c.lineWidth = 1.2;
+          c.stroke();
+          c.restore();
+        });
+        y += 6 * s;
+      }
+    });
 
     addDoubleLine();
 
@@ -620,7 +633,7 @@ export function renderTicketToCanvasImage(
             },
           ];
 
-    for (const it of kitchenItems) {
+    kitchenItems.forEach((it, idx) => {
       const itemTitle = `[ ${it.quantity} ]  ${(it.name || '').toUpperCase()}`;
       const lines = wrap(itemTitle, contentWidth, kitchenItemFont);
 
@@ -645,8 +658,26 @@ export function renderTicketToCanvasImage(
         });
         y += 20 * s;
       }
-      y += 4 * s;
-    }
+
+      if (idx < kitchenItems.length - 1) {
+        y += 4 * s;
+        const sepY = y;
+        drawList.push((c) => {
+          c.save();
+          c.beginPath();
+          c.setLineDash([4 * s, 3 * s]);
+          c.moveTo(padX, sepY);
+          c.lineTo(width - padX, sepY);
+          c.strokeStyle = '#000000';
+          c.lineWidth = 1.2;
+          c.stroke();
+          c.restore();
+        });
+        y += 6 * s;
+      } else {
+        y += 4 * s;
+      }
+    });
 
     addDashedLine();
 
@@ -746,7 +777,7 @@ export function renderTestTicketToCanvasImage(
 
   type DrawCmd = (c: CanvasRenderingContext2D) => void;
   const drawList: DrawCmd[] = [];
-  let y = 4 * s;
+  let y = 0;
 
   function addDashedLine() {
     y += 10 * s;
@@ -858,11 +889,11 @@ const ESC = '\x1B';
 const GS = '\x1D';
 
 /**
- * Lệnh ESC/POS đẩy giấy gọn và cắt giấy:
- * - \n\n + ESC d 1 (3 dòng giấy vừa đủ qua dao cắt, tiết kiệm giấy tối đa)
+ * Lệnh ESC/POS đẩy giấy gọn tối đa và cắt giấy:
+ * - \n\n (2 dòng vừa đủ qua dao cắt, giảm tối đa khoảng trắng đầu bill kế tiếp)
  * - \x1DV\x01 (GS V 1): Cắt giấy một phần (Partial Cut) chuẩn POS.
  */
-export const ESC_POS_FEED_AND_CUT = '\n\n\x1Bd\x01\x1DV\x01';
+export const ESC_POS_FEED_AND_CUT = '\n\n\x1DV\x01';
 
 const CMD = {
   INIT: `${ESC}@`,
@@ -1620,7 +1651,7 @@ export function renderConsolidatedTicketToCanvasImage(
 
   type DrawCmd = (c: CanvasRenderingContext2D) => void;
   const drawList: DrawCmd[] = [];
-  let y = 4 * s;
+  let y = 0;
 
   function addDashedLine() {
     y += 10 * s;
