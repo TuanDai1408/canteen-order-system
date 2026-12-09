@@ -281,7 +281,7 @@ export function renderTicketToCanvasImage(
 
   type DrawCmd = (c: CanvasRenderingContext2D) => void;
   const drawList: DrawCmd[] = [];
-  let y = 16 * s;
+  let y = 4 * s;
 
   function addDashedLine() {
     y += 10 * s;
@@ -332,61 +332,102 @@ export function renderTicketToCanvasImage(
     y += 10 * s;
   }
 
-  // 1. TIÊU ĐỀ ĐẦU PHIẾU
-  const brandTitle = 'CƠM NGON SIBA';
-  const brandY = y + 24 * s;
+  // 1. HÌNH THỨC ĂN NỔI BẬT NGAY ĐẦU BILL (ĂN TẠI CĂN TIN / GIAO TẬN PHÒNG - MANG ĐI)
+  const order = ticket.order;
+  const now = new Date();
+  const isRoomDelivery = order.deliveryMethod === 'room_delivery';
+  const topDeliveryBanner = isRoomDelivery ? 'GIAO TẬN PHÒNG / MANG ĐI' : 'ĂN TẠI CĂN TIN';
+  const topRoomLine = isRoomDelivery && order.roomNumber ? `PHÒNG: ${order.roomNumber}` : '';
+
+  {
+    const bannerFont = `900 ${Math.round(25 * s)}px ${fontSans}`;
+    const roomFont = `900 ${Math.round(21 * s)}px ${fontSans}`;
+    const bannerLines = wrap(topDeliveryBanner, contentWidth - 16 * s, bannerFont);
+    const roomLines = topRoomLine ? wrap(topRoomLine, contentWidth - 16 * s, roomFont) : [];
+    const bLineH = Math.round(29 * s);
+    const rLineH = Math.round(25 * s);
+    const boxPadY = 7 * s;
+    const boxH = bannerLines.length * bLineH + roomLines.length * rLineH + boxPadY * 2;
+    const boxY = y;
+
+    drawList.push((c) => {
+      c.save();
+      c.fillStyle = '#000000';
+      c.fillRect(padX, boxY, contentWidth, boxH);
+      c.fillStyle = '#ffffff';
+      c.textAlign = 'center';
+      c.font = bannerFont;
+      let curY = boxY + boxPadY;
+      for (const bl of bannerLines) {
+        curY += bLineH - 4 * s;
+        c.fillText(bl, width / 2, curY);
+        curY += 4 * s;
+      }
+      if (roomLines.length > 0) {
+        c.font = roomFont;
+        for (const rl of roomLines) {
+          curY += rLineH - 4 * s;
+          c.fillText(rl, width / 2, curY);
+          curY += 4 * s;
+        }
+      }
+      c.restore();
+    });
+    y = boxY + boxH + 6 * s;
+  }
+
+  // 2. TIÊU ĐỀ THƯƠNG HIỆU & LOẠI PHIẾU (Gọn để tiết kiệm giấy)
+  const ticketType = ticket.ticketType;
+  const brandTitle =
+    ticketType === 'food'
+      ? 'CƠM NGON SIBA · BẾP CƠM'
+      : ticketType === 'drink'
+      ? 'CƠM NGON SIBA · QUẦY BAR'
+      : 'CƠM NGON SIBA';
+  const brandY = y + 20 * s;
   drawList.push((c) => {
-    c.font = `bold ${Math.round(26 * s)}px ${fontSans}`;
+    c.font = `800 ${Math.round(20 * s)}px ${fontSans}`;
     c.textAlign = 'center';
     c.fillStyle = '#000000';
     c.fillText(brandTitle, width / 2, brandY);
   });
-  y += 30 * s;
-
-  const ticketType = ticket.ticketType;
-  if (ticketType === 'food') {
-    const subtitleText = 'PHIẾU BẾP – MÓN CƠM';
-    const subY = y + 18 * s;
-    drawList.push((c) => {
-      c.font = `bold ${Math.round(18 * s)}px ${fontSans}`;
-      c.textAlign = 'center';
-      c.fillStyle = '#000000';
-      c.fillText(subtitleText, width / 2, subY);
-    });
-    y += 26 * s;
-  } else if (ticketType === 'drink') {
-    const subtitleText = 'PHIẾU BẾP – MÓN NƯỚC';
-    const subY = y + 18 * s;
-    drawList.push((c) => {
-      c.font = `bold ${Math.round(18 * s)}px ${fontSans}`;
-      c.textAlign = 'center';
-      c.fillStyle = '#000000';
-      c.fillText(subtitleText, width / 2, subY);
-    });
-    y += 26 * s;
-  } else {
-    const subtitleText = 'ĂN SẠCH – SỐNG KHỎE · PHIẾU BẾP & XUẤT SUẤT ĂN';
-    const subY = y + 14 * s;
-    drawList.push((c) => {
-      c.font = `bold ${Math.round(13 * s)}px ${fontSans}`;
-      c.textAlign = 'center';
-      c.fillStyle = '#000000';
-      c.fillText(subtitleText, width / 2, subY);
-    });
-    y += 20 * s;
-  }
+  y += 24 * s;
 
   addDashedLine();
 
-  // 2. THÔNG TIN ĐƠN HÀNG
-  const infoFont = `${Math.round(16 * s)}px ${fontSans}`;
-  const infoBoldFont = `bold ${Math.round(16 * s)}px ${fontSans}`;
-  const infoMonoBold = `bold ${Math.round(16 * s)}px ${fontMono}`;
-  const order = ticket.order;
-  const now = new Date();
+  // 3. MÃ ĐƠN HÀNG & TÊN KHÁCH HÀNG CỠ LỚN (Dễ nhìn cho Admin / Bếp / Bar)
+  const orderCodeText = `#${order.orderCode || order.id}`;
+  const orderCodeFont = `900 ${Math.round(28 * s)}px ${fontMono}`;
+  const orderCodeY = y + 26 * s;
+  drawList.push((c) => {
+    c.font = orderCodeFont;
+    c.textAlign = 'center';
+    c.fillStyle = '#000000';
+    c.fillText(orderCodeText, width / 2, orderCodeY);
+  });
+  y += 32 * s;
+
+  const customerNameText = order.userName || (order as any).guestName || 'Khách hàng';
+  const customerNameFont = `900 ${Math.round(25 * s)}px ${fontSans}`;
+  const customerLines = wrap(`KH: ${customerNameText}`, contentWidth, customerNameFont);
+  for (const cl of customerLines) {
+    const cY = y + 24 * s;
+    drawList.push((c) => {
+      c.font = customerNameFont;
+      c.textAlign = 'center';
+      c.fillStyle = '#000000';
+      c.fillText(cl, width / 2, cY);
+    });
+    y += 28 * s;
+  }
+
+  // Thông tin phụ gọn gàng
+  const infoFont = `${Math.round(15 * s)}px ${fontSans}`;
+  const infoBoldFont = `bold ${Math.round(15 * s)}px ${fontSans}`;
+  const infoMonoBold = `bold ${Math.round(15 * s)}px ${fontMono}`;
 
   function addInfoRow(label: string, value: string, isMono = false, isBold = false) {
-    const rowY = y + 16 * s;
+    const rowY = y + 15 * s;
     const vFont = isMono ? infoMonoBold : isBold ? infoBoldFont : infoFont;
     drawList.push((c) => {
       c.font = infoFont;
@@ -398,30 +439,23 @@ export function renderTicketToCanvasImage(
       c.textAlign = 'right';
       c.fillText(value, width - padX, rowY);
     });
-    y += 22 * s;
+    y += 20 * s;
   }
 
-  addInfoRow('Mã đơn hàng:', order.orderCode || order.id, true, true);
-  addInfoRow(
-    'Giờ in:',
-    `${now.toLocaleTimeString('vi-VN')} · ${now.toLocaleDateString('vi-VN')}`,
-    false,
-    false
-  );
-  addInfoRow('Khách hàng:', order.userName || 'Cán bộ', false, true);
   if (order.userPhone) {
-    addInfoRow('Số điện thoại:', order.userPhone, true, false);
+    addInfoRow('SĐT:', order.userPhone, true, false);
   }
-  const deliveryStr =
-    order.deliveryMethod === 'room_delivery'
-      ? `Giao phòng (${order.roomNumber || 'P.Phòng'})`
-      : 'Ăn tại Căn tin';
-  addInfoRow('Hình thức:', deliveryStr, false, true);
   addInfoRow(
     'Giờ nhận:',
     `${order.pickupTime || '--:--'} · ${order.targetDate || 'Hôm nay'}`,
     false,
     true
+  );
+  addInfoRow(
+    'Giờ in:',
+    `${now.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })} · ${now.toLocaleDateString('vi-VN')}`,
+    false,
+    false
   );
 
   addDashedLine();
@@ -658,29 +692,19 @@ export function renderTicketToCanvasImage(
     }
   }
 
-  // 5. CHÂN TRANG & THỜI GIAN IN
+  // 5. CHÂN TRANG GỌN TIẾT KIỆM GIẤY
   addDashedLine();
-  const footMainY = y + 16 * s;
+  const footMainY = y + 14 * s;
   drawList.push((c) => {
-    c.font = `bold ${Math.round(15 * s)}px ${fontSans}`;
+    c.font = `bold ${Math.round(14 * s)}px ${fontSans}`;
     c.textAlign = 'center';
     c.fillStyle = '#000000';
     c.fillText('Chúc quý khách ngon miệng!', width / 2, footMainY);
   });
-  y += 24 * s;
+  y += 20 * s;
 
-  const footSubY = y + 14 * s;
-  const timeStr = `In lúc: ${now.toLocaleTimeString('vi-VN')} · ${now.toLocaleDateString('vi-VN')}`;
-  drawList.push((c) => {
-    c.font = `${Math.round(13 * s)}px ${fontSans}`;
-    c.textAlign = 'center';
-    c.fillStyle = '#000000';
-    c.fillText(timeStr, width / 2, footSubY);
-  });
-  y += 22 * s;
-
-  // Khoảng trắng trống cuối phiếu cho dao cắt giấy máy in nhiệt
-  y += 50 * s;
+  // Cắt gọn khoảng trắng cuối phiếu (tránh tốn giấy vì ESC_POS_FEED_AND_CUT đã đẩy vừa đủ qua dao cắt)
+  y += 6 * s;
 
   // Tạo canvas chuẩn với chiều cao thực tế chính xác
   const finalCanvas = document.createElement('canvas');
@@ -722,7 +746,7 @@ export function renderTestTicketToCanvasImage(
 
   type DrawCmd = (c: CanvasRenderingContext2D) => void;
   const drawList: DrawCmd[] = [];
-  let y = 16 * s;
+  let y = 4 * s;
 
   function addDashedLine() {
     y += 10 * s;
@@ -806,7 +830,7 @@ export function renderTestTicketToCanvasImage(
   y += 22 * s;
 
   addDashedLine();
-  y += 50 * s;
+  y += 8 * s;
 
   const finalCanvas = document.createElement('canvas');
   finalCanvas.width = width;
@@ -834,15 +858,11 @@ const ESC = '\x1B';
 const GS = '\x1D';
 
 /**
- * Lệnh ESC/POS tiêu chuẩn đẩy giấy và cắt giấy:
- * - \n x 6 ký tự Newline: Đẩy 6 dòng giấy (~25-30mm) qua khỏi đầu in nhiệt và cụm dao cắt,
- *   đảm bảo toàn bộ phần chữ cuối (tổng tiền, số dư ví, ghi chú, chân trang, thời gian in)
- *   hoàn toàn ra khỏi khe máy in và dao cắt KHÔNG BAO GIỜ chém vào chữ.
- * - \x1Bd\x02 (ESC d 2): Đẩy thêm 2 dòng để xả hoàn toàn bộ đệm máy in.
- * - \x1DV\x01 (GS V 1): Lệnh cắt giấy một phần (Partial Cut) chuẩn công nghiệp POS.
- *   Nếu máy in chỉ có dao cắt toàn phần, phần cứng sẽ tự động thực hiện full cut.
+ * Lệnh ESC/POS đẩy giấy gọn và cắt giấy:
+ * - \n\n + ESC d 1 (3 dòng giấy vừa đủ qua dao cắt, tiết kiệm giấy tối đa)
+ * - \x1DV\x01 (GS V 1): Cắt giấy một phần (Partial Cut) chuẩn POS.
  */
-export const ESC_POS_FEED_AND_CUT = '\n\n\n\n\n\n\x1Bd\x02\x1DV\x01';
+export const ESC_POS_FEED_AND_CUT = '\n\n\x1Bd\x01\x1DV\x01';
 
 const CMD = {
   INIT: `${ESC}@`,
@@ -880,35 +900,29 @@ export function buildEscPosCommands(
   // Khởi tạo máy in
   buffer += CMD.INIT;
 
-  // 1. TIÊU ĐỀ ĐẦU PHIẾU
+  // 1. HÌNH THỨC ĂN NỔI BẬT NGAY ĐẦU PHIẾU
   buffer += CMD.ALIGN_CENTER;
   buffer += CMD.BOLD_ON + CMD.TEXT_LARGE;
-  buffer += `${removeVietnameseTones(ticket.title || 'COM NGON SIBA')}\n`;
+  buffer += `${order.deliveryMethod === 'room_delivery' ? 'GIAO PHONG / MANG DI' : 'AN TAI CAN TIN'}\n`;
   buffer += CMD.TEXT_NORMAL + CMD.BOLD_OFF;
-  buffer += 'AN SACH - SONG KHOE\n';
-  buffer += lineSeparator;
-
-  // PHỤ ĐỀ PHIẾU
-  buffer += CMD.BOLD_ON + CMD.TEXT_DOUBLE_HEIGHT;
-  buffer += `${removeVietnameseTones(ticket.subtitle || 'PHIEU XUAT SUAT AN')}\n`;
-  buffer += CMD.TEXT_NORMAL + CMD.BOLD_OFF;
-  buffer += lineSeparator;
-
-  // 2. THÔNG TIN ĐƠN HÀNG
-  buffer += CMD.ALIGN_LEFT;
-  buffer += CMD.BOLD_ON;
-  buffer += `Ma don hang:  ${order.orderCode || order.id}\n`;
-  buffer += CMD.BOLD_OFF;
-  buffer += `Khach hang:   ${removeVietnameseTones(order.userName || 'Can bo')}\n`;
-  if (order.userPhone) {
-    buffer += `So dien thoai:${order.userPhone}\n`;
+  if (order.deliveryMethod === 'room_delivery' && order.roomNumber) {
+    buffer += CMD.BOLD_ON + CMD.TEXT_DOUBLE_HEIGHT;
+    buffer += `PHONG: ${removeVietnameseTones(order.roomNumber)}\n`;
+    buffer += CMD.TEXT_NORMAL + CMD.BOLD_OFF;
   }
-  buffer += `Thoi gian nhan:${order.pickupTime || '--:--'} · ${order.targetDate || 'Hom nay'}\n`;
-  buffer += `Hinh thuc:    ${
-    order.deliveryMethod === 'room_delivery'
-      ? removeVietnameseTones(`Giao tan phong (${order.roomNumber || 'Chua ghi phong'})`)
-      : 'An tai Can tin'
-  }\n`;
+  buffer += `${removeVietnameseTones(ticket.title || 'COM NGON SIBA')} - ${removeVietnameseTones(ticket.subtitle || 'PHIEU SUAT AN')}\n`;
+  buffer += lineSeparator;
+
+  // 2. MÃ ĐƠN HÀNG & KHÁCH HÀNG CỠ LỚN
+  buffer += CMD.BOLD_ON + CMD.TEXT_DOUBLE_HEIGHT;
+  buffer += `#${order.orderCode || order.id}\n`;
+  buffer += `KH: ${removeVietnameseTones(order.userName || 'Khach hang')}\n`;
+  buffer += CMD.TEXT_NORMAL + CMD.BOLD_OFF;
+  buffer += CMD.ALIGN_LEFT;
+  if (order.userPhone) {
+    buffer += `SDT: ${order.userPhone}\n`;
+  }
+  buffer += `Gio nhan: ${order.pickupTime || '--:--'} - ${order.targetDate || 'Hom nay'}\n`;
 
   buffer += lineSeparator;
 
@@ -1606,7 +1620,7 @@ export function renderConsolidatedTicketToCanvasImage(
 
   type DrawCmd = (c: CanvasRenderingContext2D) => void;
   const drawList: DrawCmd[] = [];
-  let y = 16 * s;
+  let y = 4 * s;
 
   function addDashedLine() {
     y += 10 * s;
@@ -1810,9 +1824,9 @@ export function renderConsolidatedTicketToCanvasImage(
     true
   );
   addDashedLine();
-  addCenteredText('--- HẾT BILL TỔNG ---', 16, '700', 10);
+  addCenteredText('--- HẾT BILL TỔNG ---', 15, '700', 2);
 
-  const finalHeight = Math.ceil(y + 20 * s);
+  const finalHeight = Math.ceil(y + 6 * s);
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = finalHeight;

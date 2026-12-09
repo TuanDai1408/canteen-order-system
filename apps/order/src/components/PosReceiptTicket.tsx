@@ -80,31 +80,30 @@ export const PosReceiptTicket: React.FC<PosReceiptTicketProps> = ({
         </div>
       )}
 
-      {/* Header with Brand Logo */}
-      <div className="text-center pb-2 border-b border-dashed border-slate-400 space-y-1">
-        <div className="flex justify-center my-0">
-          <img
-            src="/logo.svg"
-            alt="Cơm Ngon SIBA"
-            className={`object-contain select-none ${isK58 ? 'h-8 max-w-[140px]' : 'h-10 max-w-[180px]'}`}
-          />
-        </div>
-        <h4 className="font-extrabold text-sm uppercase tracking-wider text-slate-900">
-          CƠM NGON SIBA
-        </h4>
-        {ticketType === 'food' ? (
-          <p className="text-[11px] font-black text-red-600 tracking-wider uppercase border border-dashed border-red-500 py-0.5 px-2 rounded-sm inline-block">
-            PHIẾU BẾP – MÓN CƠM
-          </p>
-        ) : ticketType === 'drink' ? (
-          <p className="text-[11px] font-black text-blue-600 tracking-wider uppercase border border-dashed border-blue-500 py-0.5 px-2 rounded-sm inline-block">
-            PHIẾU BẾP – MÓN NƯỚC
-          </p>
-        ) : (
-          <p className="text-[10px] font-extrabold text-red-600 tracking-wider uppercase">
-            ĂN SẠCH – SỐNG KHỎE · PHIẾU BẾP & XUẤT SUẤT ĂN
+      {/* Hình thức ăn nổi bật ngay đầu bill */}
+      <div className="bg-slate-900 text-white text-center py-1.5 px-2 rounded-sm mb-1.5">
+        <p className={`font-black uppercase tracking-wide leading-tight ${isK58 ? 'text-xs' : 'text-sm'}`}>
+          {order.deliveryMethod === 'room_delivery'
+            ? 'GIAO TẬN PHÒNG / MANG ĐI'
+            : 'ĂN TẠI CĂN TIN'}
+        </p>
+        {order.deliveryMethod === 'room_delivery' && order.roomNumber && (
+          <p className={`font-extrabold uppercase mt-0.5 leading-tight ${isK58 ? 'text-[11px]' : 'text-xs'}`}>
+            PHÒNG: {order.roomNumber}
           </p>
         )}
+      </div>
+
+      {/* Header gọn tiết kiệm giấy */}
+      <div className="text-center pb-1.5 border-b border-dashed border-slate-400 space-y-0.5">
+        <h4 className="font-extrabold text-xs uppercase tracking-wider text-slate-900">
+          CƠM NGON SIBA
+          {ticketType === 'food'
+            ? ' · BẾP CƠM'
+            : ticketType === 'drink'
+            ? ' · QUẦY BAR'
+            : ''}
+        </h4>
         {!isPrintMode && (
           <p className="text-[10px] text-slate-400 no-print">
             {isK58 ? 'Khổ nhiệt mini K58 (58mm)' : 'Khổ nhiệt tiêu chuẩn K80 (80mm)'}
@@ -112,47 +111,44 @@ export const PosReceiptTicket: React.FC<PosReceiptTicketProps> = ({
         )}
       </div>
 
-      {/* Order info */}
-      <div className="py-2 border-b border-dashed border-slate-400 space-y-1 text-[11px]">
-        <div className="flex justify-between">
-          <span className="text-slate-600">Mã đơn:</span>
-          <span className="font-extrabold text-slate-900 font-mono tracking-wide">{order.orderCode}</span>
-        </div>
-        <div className="flex justify-between">
-          <span className="text-slate-600">Giờ in:</span>
-          <span className="font-semibold text-slate-800">
-            {new Date().toLocaleString('vi-VN')}
-          </span>
-        </div>
-        <div className="flex justify-between">
-          <span className="text-slate-600">{order.isGuest ? 'Khách hàng:' : 'Cán bộ:'}</span>
-          <span className="font-bold text-slate-900">{order.userName || (order as any).guestName || 'Khách vãng lai'}</span>
-        </div>
-        {order.isGuest && (order as any).guestPhone && (
-          <div className="flex justify-between">
-            <span className="text-slate-600">SĐT:</span>
-            <span className="font-mono text-slate-900 font-semibold">{(order as any).guestPhone}</span>
+      {/* Mã đơn hàng & Tên Khách hàng cỡ lớn */}
+      <div className="py-1.5 border-b border-dashed border-slate-400 space-y-1">
+        <div className="text-center space-y-0.5 pb-1">
+          <div className={`font-black text-slate-900 font-mono tracking-wide leading-tight ${isK58 ? 'text-base' : 'text-lg'}`}>
+            #{order.orderCode}
           </div>
-        )}
-        <div className="flex justify-between">
-          <span className="text-slate-600">Thanh toán:</span>
-          <span className="font-semibold text-slate-800">
-            {order.isGuest
-              ? (order.paymentMethod === 'bank_transfer' ? 'Chuyển khoản VietQR' : 'Tiền mặt')
-              : 'Trừ ví suất ăn'}
-          </span>
+          <div className={`font-black text-slate-900 leading-snug break-words ${isK58 ? 'text-sm' : 'text-base'}`}>
+            KH: {order.userName || (order as any).guestName || 'Khách vãng lai'}
+          </div>
         </div>
-        <div className="flex justify-between">
-          <span className="text-slate-600">Hình thức:</span>
-          <span className="font-bold text-indigo-700">
-            {order.deliveryMethod === 'room_delivery'
-              ? `Giao phòng: ${order.roomNumber || 'P.Phòng'}`
-              : 'Dùng tại Căn tin'}
-          </span>
-        </div>
-        <div className="flex justify-between">
-          <span className="text-slate-600">Giờ nhận:</span>
-          <span className="font-bold text-amber-700">{order.pickupTime}</span>
+
+        <div className="space-y-0.5 text-[11px]">
+          {(order.userPhone || (order as any).guestPhone) && (
+            <div className="flex justify-between">
+              <span className="text-slate-600">SĐT:</span>
+              <span className="font-mono text-slate-900 font-semibold">
+                {order.userPhone || (order as any).guestPhone}
+              </span>
+            </div>
+          )}
+          <div className="flex justify-between">
+            <span className="text-slate-600">Giờ nhận:</span>
+            <span className="font-bold text-amber-700">{order.pickupTime}</span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-slate-600">Thanh toán:</span>
+            <span className="font-semibold text-slate-800">
+              {order.isGuest
+                ? (order.paymentMethod === 'bank_transfer' ? 'Chuyển khoản VietQR' : 'Tiền mặt')
+                : 'Trừ ví suất ăn'}
+            </span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-slate-600">Giờ in:</span>
+            <span className="font-semibold text-slate-800">
+              {new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })} · {new Date().toLocaleDateString('vi-VN')}
+            </span>
+          </div>
         </div>
       </div>
 
