@@ -1844,6 +1844,7 @@ export async function createMenuItem(
   newItem.availableSiteIds = availableSiteIds;
   const current = getCachedMenu();
   setCachedMenu([newItem, ...current.filter((c) => c.id !== newItem.id)]);
+  await recalculateComboStocksForSite(targetSiteId);
   broadcastSystemEvent('canteen_menu_updated');
   return newItem;
 }
@@ -2159,7 +2160,19 @@ export async function updateMenuItem(
   if (error) throw new Error(`Lỗi cập nhật món ăn: ${error.message}`);
 
   const current = getCachedMenu();
+  const updatedItem = current.find((m) => m.id === id);
   setCachedMenu(current.map((m) => (m.id === id ? { ...m, ...updates } : m)));
+
+  // Nếu Admin cập nhật tồn kho hoặc tên món -> tự động tính lại tồn kho của tất cả món Combo liên quan
+  if (
+    updates.currentStock !== undefined ||
+    updates.preparedStock !== undefined ||
+    updates.name !== undefined
+  ) {
+    const targetSite = updates.siteId || updatedItem?.siteId || actor.siteId;
+    await recalculateComboStocksForSite(targetSite);
+  }
+
   broadcastSystemEvent('canteen_menu_updated');
 }
 
@@ -2583,6 +2596,51 @@ export async function placeOrder(params: {
     });
   }
 
+  // 3.5 Kiểm tra tổng tồn kho gộp giữa món lẻ + món combo trong cùng giỏ hàng
+  // VD: Giỏ hàng có 6 Bánh canh trộn + 5 (Bánh canh trộn + Trà dâu) = cần 11 Bánh canh trộn -> báo không đủ nếu chỉ còn 10
+  if (dbMenuList.length > 0) {
+    const siteScopedMenu = targetSiteId
+      ? dbMenuList.filter(
+          (m) =>
+            !m.site_id ||
+            m.site_id === targetSiteId ||
+            (Array.isArray(m.available_site_ids) && m.available_site_ids.includes(targetSiteId))
+        )
+      : dbMenuList;
+
+    const componentDemand = new Map<string, { item: any; needed: number }>();
+    const addDemand = (comp: any, qty: number) => {
+      const existing = componentDemand.get(comp.id);
+      if (existing) existing.needed += qty;
+      else componentDemand.set(comp.id, { item: comp, needed: qty });
+    };
+
+    for (const oi of orderItemsData) {
+      const parts = parseComboPartsWithQty(oi.name || '');
+      if (parts) {
+        for (const p of parts) {
+          const comp = findMatchingComponentMenuItem(p.name, siteScopedMenu);
+          if (comp) addDemand(comp, oi.quantity * p.multiplier);
+        }
+      } else {
+        const single =
+          (oi.real_db_item_id && siteScopedMenu.find((m) => m.id === oi.real_db_item_id)) ||
+          siteScopedMenu.find((m) => normalizeDishNameExact(m.name) === normalizeDishNameExact(oi.name));
+        if (single) addDemand(single, oi.quantity);
+      }
+    }
+
+    for (const { item: comp, needed } of componentDemand.values()) {
+      const available = Number(comp.current_stock ?? comp.currentStock ?? 999);
+      if (needed > available) {
+        return {
+          success: false,
+          error: `Món "${comp.name}" chỉ còn ${available} suất (tính cả phần trong combo), không đủ ${needed} suất yêu cầu.`,
+        };
+      }
+    }
+  }
+
   // 4. Kiểm tra số dư ví (chỉ áp dụng cán bộ/giáo viên; khách lẻ thanh toán tiền mặt/chuyển khoản)
   const currentWallet = Number(userData.wallet_balance ?? 0);
   if (!params.isGuest && currentWallet < totalAmount) {
@@ -2937,74 +2995,8 @@ export async function placeOrder(params: {
     console.warn('[placeOrder order_items exception]:', e);
   }
 
-  // 8. Trừ tồn kho món ăn trên Supabase (Hỗ trợ tra cứu theo ID hoặc Tên món)
-  for (const it of orderItemsData) {
-    try {
-      let dbItem: { id: string; current_stock: number; site_id?: string } | null = null;
-
-      // 8.1 Thử tìm món trong database bằng ID (nếu có UUID hợp lệ)
-      if (it.real_db_item_id && isValidUuid(it.real_db_item_id)) {
-        const { data: byId } = await supabase
-          .from('menu_items')
-          .select('id, current_stock, site_id')
-          .eq('id', it.real_db_item_id)
-          .maybeSingle();
-        if (byId) dbItem = byId;
-      }
-
-      // 8.2 Nếu chưa tìm thấy theo ID, tìm theo Tên món chính xác và ĐÚNG site_id trong DB
-      if (!dbItem && it.name) {
-        const cleanName = it.name.trim();
-        let queryByName = supabase
-          .from('menu_items')
-          .select('id, current_stock, site_id')
-          .ilike('name', cleanName);
-        if (targetSiteId) {
-          queryByName = queryByName.eq('site_id', targetSiteId);
-        }
-        const { data: byName } = await queryByName.limit(1).maybeSingle();
-        if (byName) {
-          dbItem = byName;
-          it.real_db_item_id = byName.id;
-        } else {
-          // Fallback tìm tên bất kỳ site
-          const { data: byNameAny } = await supabase
-            .from('menu_items')
-            .select('id, current_stock, site_id')
-            .ilike('name', cleanName)
-            .limit(1)
-            .maybeSingle();
-          if (byNameAny) {
-            dbItem = byNameAny;
-            it.real_db_item_id = byNameAny.id;
-          }
-        }
-      }
-
-      // 8.3 Cập nhật trừ tồn kho trong bảng menu_items trên DB Supabase
-      if (dbItem) {
-        const currentStockVal = Number(dbItem.current_stock ?? 0);
-        const newStockVal = Math.max(0, currentStockVal - it.quantity);
-        const { error: stockErr } = await supabase
-          .from('menu_items')
-          .update({
-            current_stock: newStockVal,
-            updated_at: new Date().toISOString(),
-          })
-          .eq('id', dbItem.id);
-
-        if (stockErr) {
-          console.warn(`[placeOrder stock update warning for "${it.name}"]:`, stockErr.message);
-        } else {
-          console.log(`[placeOrder stock updated]: "${it.name}" (ID: ${dbItem.id}) tồn mới: ${newStockVal}`);
-        }
-      } else {
-        console.warn(`[placeOrder]: Không tìm thấy món "${it.name}" trong database để trừ tồn.`);
-      }
-    } catch (stockErr) {
-      console.warn('[placeOrder stock update exception]:', stockErr);
-    }
-  }
+  // 8. Đồng bộ trừ tồn kho 2 chiều (Món lẻ <-> Món Combo) trên Supabase & cache thực đơn
+  await syncMenuStocksForOrderChange(orderItemsData, 'deduct', targetSiteId);
 
   // 9. Trừ số dư ví của người dùng trong bảng users trên Supabase (chỉ với cán bộ/giáo viên)
   const newBalance = !params.isGuest ? Math.max(0, currentWallet - totalAmount) : undefined;
@@ -3042,21 +3034,7 @@ export async function placeOrder(params: {
     }
   }
 
-  // 11. Cập nhật tồn kho trong cache thực đơn
-  const cachedMenu = getCachedMenu();
-  const updatedCachedMenu = cachedMenu.map((m) => {
-    const requested = orderItemsData.find(
-      (it) =>
-        it.menu_item_id === m.id ||
-        (it.real_db_item_id && it.real_db_item_id === m.id) ||
-        (m.name && it.name && m.name.trim().toLowerCase() === it.name.trim().toLowerCase())
-    );
-    if (requested) {
-      return { ...m, currentStock: Math.max(0, m.currentStock - requested.quantity) };
-    }
-    return m;
-  });
-  setCachedMenu(updatedCachedMenu);
+  // 11. Cache thực đơn đã được đồng bộ 2 chiều (món lẻ <-> combo) ở bước 8
 
   // 12. Tạo và lưu đơn vào cache cục bộ để hiển thị ngay tức thì
   const localOrder: Order = {
@@ -3488,65 +3466,23 @@ export async function cancelOrder(
       }
     }
 
-    // Phục hồi lại số lượng tồn kho món ăn trong bảng menu_items (ĐẢM BẢO KHÔNG VƯỢT QUÁ PREPARED_STOCK)
+    // Phục hồi tồn kho 2 chiều (món lẻ <-> combo) trên Supabase & cache thực đơn
     try {
       const { data: fetchedItems } = await supabase
         .from('order_items')
         .select('*')
         .eq('order_id', order.id);
 
-      if (fetchedItems && Array.isArray(fetchedItems)) {
-        for (const it of fetchedItems) {
-          let mItem: any = null;
-          if (it.menu_item_id && isValidUuid(it.menu_item_id)) {
-            const { data } = await supabase
-              .from('menu_items')
-              .select('id, current_stock, prepared_stock')
-              .eq('id', it.menu_item_id)
-              .maybeSingle();
-            mItem = data;
-          }
-          if (!mItem && it.name) {
-            const { data } = await supabase
-              .from('menu_items')
-              .select('id, current_stock, prepared_stock')
-              .ilike('name', it.name.trim())
-              .limit(1)
-              .maybeSingle();
-            mItem = data;
-          }
-
-          if (mItem) {
-            const prepStock = mItem.prepared_stock !== null && mItem.prepared_stock !== undefined
-              ? Number(mItem.prepared_stock)
-              : Number(mItem.current_stock ?? 0);
-            const currStock = Number(mItem.current_stock ?? 0);
-            const qtyToRestore = Number(it.quantity ?? 1);
-            // Giới hạn tồn kho không bao giờ được vượt quá số lượng chuẩn bị ban đầu (prepared_stock)
-            const restoredStock = Math.min(prepStock, currStock + qtyToRestore);
-            await supabase
-              .from('menu_items')
-              .update({ current_stock: restoredStock, updated_at: new Date().toISOString() })
-              .eq('id', mItem.id);
-          }
-        }
-
-        // Cập nhật lại tồn kho trong cache thực đơn
-        const currMenu = getCachedMenu();
-        const updatedMenu = currMenu.map((m) => {
-          const matchingIt = fetchedItems.find(
-            (it) => it.menu_item_id === m.id || (it.name && m.name && it.name.trim().toLowerCase() === m.name.trim().toLowerCase())
-          );
-          if (matchingIt) {
-            const prepStock = m.preparedStock !== null && m.preparedStock !== undefined
-              ? Number(m.preparedStock)
-              : Number(m.currentStock ?? 0);
-            const currStock = Number(m.currentStock ?? 0);
-            return { ...m, currentStock: Math.min(prepStock, currStock + Number(matchingIt.quantity ?? 1)) };
-          }
-          return m;
-        });
-        setCachedMenu(updatedMenu);
+      if (fetchedItems && Array.isArray(fetchedItems) && fetchedItems.length > 0) {
+        await syncMenuStocksForOrderChange(
+          fetchedItems.map((it: any) => ({
+            menu_item_id: it.menu_item_id,
+            name: it.name,
+            quantity: Number(it.quantity ?? 1),
+          })),
+          'restore',
+          order.siteId
+        );
       }
     } catch (restockErr) {
       console.warn('[Restock menu items notice]:', restockErr);
@@ -3817,7 +3753,7 @@ export async function rejectGuestPayment(
       console.warn('[rejectGuestPayment update DB notice]:', updErr);
     }
 
-    // Phục hồi tồn kho món ăn qua JS KHI VÀ CHỈ KHI RPC chưa hoàn tồn kho trên DB
+    // Phục hồi tồn kho 2 chiều (món lẻ <-> combo) qua JS KHI VÀ CHỈ KHI RPC chưa hoàn tồn kho trên DB
     try {
       const { data: items } = await supabase
         .from('order_items')
@@ -3825,44 +3761,21 @@ export async function rejectGuestPayment(
         .eq('order_id', cleanId);
 
       if (Array.isArray(items) && items.length > 0) {
-        for (const it of items) {
-          let mItem: any = null;
-          if (it.menu_item_id && isValidUuid(it.menu_item_id)) {
-            const { data } = await supabase
-              .from('menu_items')
-              .select('id, current_stock, prepared_stock')
-              .eq('id', it.menu_item_id)
-              .maybeSingle();
-            mItem = data;
-          }
-          if (!mItem && it.name) {
-            const { data } = await supabase
-              .from('menu_items')
-              .select('id, current_stock, prepared_stock')
-              .ilike('name', it.name.trim())
-              .limit(1)
-              .maybeSingle();
-            mItem = data;
-          }
-
-          if (mItem) {
-            const prepStock = mItem.prepared_stock !== null && mItem.prepared_stock !== undefined
-              ? Number(mItem.prepared_stock)
-              : Number(mItem.current_stock ?? 0);
-            const currStock = Number(mItem.current_stock ?? 0);
-            const qtyToRestore = Number(it.quantity ?? 1);
-            // Giới hạn tồn kho không bao giờ được vượt quá số lượng chuẩn bị ban đầu (prepared_stock)
-            const restoredStock = Math.min(prepStock, currStock + qtyToRestore);
-            await supabase
-              .from('menu_items')
-              .update({ current_stock: restoredStock, updated_at: now })
-              .eq('id', mItem.id);
-          }
-        }
+        await syncMenuStocksForOrderChange(
+          items.map((it: any) => ({
+            menu_item_id: it.menu_item_id,
+            name: it.name,
+            quantity: Number(it.quantity ?? 1),
+          })),
+          'restore'
+        );
       }
     } catch (restockErr) {
       console.warn('[rejectGuestPayment fallback restock notice]:', restockErr);
     }
+  } else {
+    // Nếu RPC đã hoàn tồn món lẻ, đồng bộ lại tồn kho các món Combo liên quan
+    await recalculateComboStocksForSite();
   }
 
   // 2.5 Bảo vệ tuyệt đối: Đảm bảo tồn kho trên Supabase không bao giờ vượt quá prepared_stock
@@ -3903,35 +3816,7 @@ export async function rejectGuestPayment(
     }
   } catch {}
 
-  // 3. Cập nhật tồn kho trong cache thực đơn cục bộ (chỉ cộng nếu RPC chưa chạy để tránh cộng đúp)
-  if (!rpcHandled) {
-    try {
-      const { data: items } = await supabase
-        .from('order_items')
-        .select('*')
-        .eq('order_id', cleanId);
-
-      if (Array.isArray(items) && items.length > 0) {
-        const currMenu = getCachedMenu();
-        const updatedMenu = currMenu.map((m) => {
-          const matchingIt = items.find(
-            (it) => it.menu_item_id === m.id || (it.name && m.name && it.name.trim().toLowerCase() === m.name.trim().toLowerCase())
-          );
-          if (matchingIt) {
-            const prepStock = m.preparedStock !== null && m.preparedStock !== undefined
-              ? Number(m.preparedStock)
-              : Number(m.currentStock ?? 0);
-            const currStock = Number(m.currentStock ?? 0);
-            return { ...m, currentStock: Math.min(prepStock, currStock + Number(matchingIt.quantity ?? 1)) };
-          }
-          return m;
-        });
-        setCachedMenu(updatedMenu);
-      }
-    } catch (cErr) {
-      console.warn('[rejectGuestPayment local cache restock note]:', cErr);
-    }
-  }
+  // 3. Cache thực đơn cục bộ đã được đồng bộ 2 chiều (món lẻ <-> combo) ở bước 2
 
   // 4. Cập nhật cache cục bộ
   try {
@@ -6394,6 +6279,291 @@ export function parseComboItem(name: string): { mainName: string; parts: string[
   }
 
   return null;
+}
+
+// ============================================================
+// ĐỒNG BỘ TỒN KHO 2 CHIỀU: MÓN COMBO <-> MÓN LẺ THÀNH PHẦN
+// ============================================================
+
+function normalizeDishNameExact(name: string): string {
+  return (name || '').toLowerCase().trim().replace(/\s+/g, ' ');
+}
+
+function normalizeDishNameNoAccents(name: string): string {
+  return normalizeDishNameExact(name)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd');
+}
+
+/**
+ * Tách món combo thành danh sách các thành phần kèm hệ số số lượng.
+ * VD: "Bánh canh trộn + Trà dâu" -> [{ name: "Bánh canh trộn", multiplier: 1 }, { name: "Trà dâu", multiplier: 1 }]
+ * VD: "Combo 2 (Cơm sườn + 2x Trà đào)" -> [{ name: "Cơm sườn", multiplier: 1 }, { name: "Trà đào", multiplier: 2 }]
+ */
+export function parseComboPartsWithQty(name: string): { name: string; multiplier: number }[] | null {
+  const combo = parseComboItem(name);
+  if (!combo || !combo.parts || combo.parts.length < 2) return null;
+
+  const result: { name: string; multiplier: number }[] = [];
+  for (const rawPart of combo.parts) {
+    let mult = 1;
+    let cleanName = rawPart.trim();
+    const partMatch = cleanName.match(/^(\d+)\s*[xX×*]?\s*(.+)$/);
+    if (partMatch) {
+      const parsed = parseInt(partMatch[1], 10);
+      if (!isNaN(parsed) && parsed > 0) {
+        mult = parsed;
+        cleanName = partMatch[2].trim();
+      }
+    }
+    if (cleanName) {
+      result.push({ name: cleanName, multiplier: mult });
+    }
+  }
+  return result.length >= 2 ? result : null;
+}
+
+/**
+ * Tìm món lẻ thành phần tương ứng trong danh sách thực đơn cùng cơ sở.
+ * Ưu tiên khớp chính xác (có dấu), sau đó fallback khớp không dấu (VD: "Banh canh trộn" <-> "Bánh canh trộn").
+ */
+function findMatchingComponentMenuItem<T extends { id: string; name: string }>(
+  partName: string,
+  candidates: T[]
+): T | null {
+  const exactTarget = normalizeDishNameExact(partName);
+  const noAccentTarget = normalizeDishNameNoAccents(partName);
+  if (!exactTarget) return null;
+
+  // Chỉ đối chiếu với món lẻ (không khớp nhầm sang một combo khác)
+  const singleCandidates = candidates.filter((c) => !parseComboItem(c.name));
+
+  const exactMatch = singleCandidates.find((c) => normalizeDishNameExact(c.name) === exactTarget);
+  if (exactMatch) return exactMatch;
+
+  const noAccentMatch = singleCandidates.find(
+    (c) => normalizeDishNameNoAccents(c.name) === noAccentTarget
+  );
+  if (noAccentMatch) return noAccentMatch;
+
+  return null;
+}
+
+/**
+ * Tính lại tồn kho hiện tại cho toàn bộ món Combo dựa trên tồn kho các món lẻ thành phần:
+ * combo.current_stock = min(floor(component.current_stock / multiplier))
+ */
+export async function recalculateComboStocksForSite(siteId?: string): Promise<void> {
+  if (!isSupabaseConfigured || !supabase) return;
+  try {
+    let query = supabase.from('menu_items').select('id, name, current_stock, prepared_stock, site_id');
+    if (siteId) {
+      query = query.eq('site_id', siteId);
+    }
+    const { data: rows, error } = await query;
+    if (error || !Array.isArray(rows) || rows.length === 0) return;
+
+    const now = new Date().toISOString();
+    const updatedMap = new Map<string, number>();
+
+    for (const row of rows) {
+      const parts = parseComboPartsWithQty(row.name || '');
+      if (!parts) continue;
+
+      const matchedParts: { stock: number; multiplier: number }[] = [];
+      for (const p of parts) {
+        const comp = findMatchingComponentMenuItem(p.name, rows);
+        if (comp) {
+          matchedParts.push({
+            stock: Math.max(0, Number(comp.current_stock ?? 0)),
+            multiplier: p.multiplier,
+          });
+        }
+      }
+
+      // Chỉ đồng bộ nếu tìm thấy ít nhất 1 món lẻ thành phần trong thực đơn
+      if (matchedParts.length === 0) continue;
+
+      const computedStock = Math.min(
+        ...matchedParts.map((mp) => Math.floor(mp.stock / mp.multiplier))
+      );
+      if (computedStock !== Number(row.current_stock ?? 0)) {
+        const { error: updErr } = await supabase
+          .from('menu_items')
+          .update({ current_stock: computedStock, updated_at: now })
+          .eq('id', row.id);
+        if (!updErr) {
+          updatedMap.set(row.id, computedStock);
+        }
+      }
+    }
+
+    if (updatedMap.size > 0) {
+      const currCache = getCachedMenu();
+      setCachedMenu(
+        currCache.map((m) => (updatedMap.has(m.id) ? { ...m, currentStock: updatedMap.get(m.id)! } : m))
+      );
+    }
+  } catch (err) {
+    console.warn('[recalculateComboStocksForSite] note:', err);
+  }
+}
+
+/**
+ * Đồng bộ tồn kho 2 chiều khi đặt đơn (deduct) hoặc hủy đơn (restore):
+ * - Nếu bán/hủy món Combo (VD: "Bánh canh trộn + Trà dâu"): tự động trừ/hoàn tồn của các món lẻ thành phần ("Bánh canh trộn" & "Trà dâu").
+ * - Nếu bán/hủy món lẻ: tự động trừ/hoàn tồn của chính món lẻ đó.
+ * - Sau đó tự động tính lại tồn kho của TẤT CẢ các món Combo có liên quan bằng min(tồn các món lẻ thành phần).
+ */
+async function syncMenuStocksForOrderChange(
+  orderItems: {
+    menu_item_id?: string | null;
+    real_db_item_id?: string | null;
+    name?: string;
+    quantity: number;
+  }[],
+  direction: 'deduct' | 'restore',
+  siteId?: string
+): Promise<void> {
+  if (!isSupabaseConfigured || !supabase || !orderItems || orderItems.length === 0) return;
+
+  try {
+    let query = supabase.from('menu_items').select('id, name, current_stock, prepared_stock, site_id');
+    if (siteId) {
+      query = query.eq('site_id', siteId);
+    }
+    let { data: siteRows } = await query;
+    if (!Array.isArray(siteRows) || siteRows.length === 0) {
+      const { data: allRows } = await supabase
+        .from('menu_items')
+        .select('id, name, current_stock, prepared_stock, site_id');
+      siteRows = allRows || [];
+    }
+    if (!siteRows || siteRows.length === 0) return;
+
+    const rowById = new Map<string, { id: string; name: string; current_stock: number; prepared_stock: number | null; site_id?: string }>();
+    for (const r of siteRows) {
+      rowById.set(r.id, {
+        id: r.id,
+        name: r.name || '',
+        current_stock: Number(r.current_stock ?? 0),
+        prepared_stock: r.prepared_stock !== null && r.prepared_stock !== undefined ? Number(r.prepared_stock) : null,
+        site_id: r.site_id,
+      });
+    }
+    const allRows = Array.from(rowById.values());
+
+    // Bước 1: Gom tổng lượng thay đổi (delta) cho từng món cơ sở (món lẻ hoặc combo không có món lẻ tương ứng)
+    const deltaByItemId = new Map<string, number>();
+    const addDelta = (id: string, qty: number) => {
+      deltaByItemId.set(id, (deltaByItemId.get(id) || 0) + qty);
+    };
+
+    for (const it of orderItems) {
+      const qty = Math.max(0, Number(it.quantity ?? 1));
+      if (qty <= 0) continue;
+
+      const candidateId = it.real_db_item_id || it.menu_item_id || '';
+      const matchedOrderRow =
+        (candidateId && rowById.get(candidateId)) ||
+        (it.name
+          ? allRows.find((r) => normalizeDishNameExact(r.name) === normalizeDishNameExact(it.name!)) ||
+            allRows.find((r) => normalizeDishNameNoAccents(r.name) === normalizeDishNameNoAccents(it.name!))
+          : undefined);
+
+      const effectiveName = matchedOrderRow?.name || it.name || '';
+      const comboParts = parseComboPartsWithQty(effectiveName);
+
+      if (comboParts) {
+        let matchedAnyComponent = false;
+        for (const part of comboParts) {
+          const comp = findMatchingComponentMenuItem(part.name, allRows);
+          if (comp) {
+            addDelta(comp.id, qty * part.multiplier);
+            matchedAnyComponent = true;
+          }
+        }
+        // Fallback: nếu combo này không có món lẻ nào trong menu, trừ/hoàn trực tiếp trên chính combo đó
+        if (!matchedAnyComponent && matchedOrderRow) {
+          addDelta(matchedOrderRow.id, qty);
+        }
+      } else if (matchedOrderRow) {
+        addDelta(matchedOrderRow.id, qty);
+      }
+    }
+
+    const now = new Date().toISOString();
+    const finalStockById = new Map<string, number>();
+
+    // Bước 2: Cập nhật tồn kho các món lẻ / món gốc đã thay đổi
+    for (const [id, delta] of deltaByItemId.entries()) {
+      const row = rowById.get(id);
+      if (!row) continue;
+
+      let newStock: number;
+      if (direction === 'deduct') {
+        newStock = Math.max(0, row.current_stock - delta);
+      } else {
+        const cap = row.prepared_stock !== null ? row.prepared_stock : row.current_stock + delta;
+        newStock = Math.min(cap, row.current_stock + delta);
+      }
+
+      row.current_stock = newStock;
+      finalStockById.set(id, newStock);
+
+      const { error: stockErr } = await supabase
+        .from('menu_items')
+        .update({ current_stock: newStock, updated_at: now })
+        .eq('id', id);
+      if (stockErr) {
+        console.warn(`[syncMenuStocksForOrderChange] update warning for "${row.name}":`, stockErr.message);
+      }
+    }
+
+    // Bước 3: Tính lại & đồng bộ tồn kho TẤT CẢ các món Combo có thành phần nằm trong menu
+    for (const row of allRows) {
+      const parts = parseComboPartsWithQty(row.name);
+      if (!parts) continue;
+
+      const matchedParts: { stock: number; multiplier: number }[] = [];
+      for (const p of parts) {
+        const comp = findMatchingComponentMenuItem(p.name, allRows);
+        if (comp) {
+          matchedParts.push({
+            stock: Math.max(0, comp.current_stock),
+            multiplier: p.multiplier,
+          });
+        }
+      }
+
+      if (matchedParts.length === 0) continue;
+
+      const computedComboStock = Math.min(
+        ...matchedParts.map((mp) => Math.floor(mp.stock / mp.multiplier))
+      );
+      if (computedComboStock !== row.current_stock) {
+        row.current_stock = computedComboStock;
+        finalStockById.set(row.id, computedComboStock);
+        await supabase
+          .from('menu_items')
+          .update({ current_stock: computedComboStock, updated_at: now })
+          .eq('id', row.id);
+      }
+    }
+
+    // Bước 4: Đồng bộ cache cục bộ ngay lập tức
+    if (finalStockById.size > 0) {
+      const currCache = getCachedMenu();
+      setCachedMenu(
+        currCache.map((m) =>
+          finalStockById.has(m.id) ? { ...m, currentStock: finalStockById.get(m.id)! } : m
+        )
+      );
+    }
+  } catch (err) {
+    console.warn('[syncMenuStocksForOrderChange] exception:', err);
+  }
 }
 
 /**

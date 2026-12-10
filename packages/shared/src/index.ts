@@ -91,6 +91,8 @@ export {
   parseItemsFromNote,
   getOrderDisplayItems,
   parseComboItem,
+  parseComboPartsWithQty,
+  recalculateComboStocksForSite,
   isDrinkItem,
   getOrderTickets,
   getOrderBillRequirements,
