@@ -6636,7 +6636,7 @@ export function isDrinkItem(name: string, category?: string, menuList: MenuItem[
 
   // 2. Ưu tiên nhận diện tên MÓN ĂN CHÍNH rõ ràng (chống nhầm khi đặt sai danh mục)
   const strongDrinkPrefix = [
-    'trà', 'tra ', 'cà phê', 'ca phe', 'cafe', 'coffee',
+    'trà', 'tra ', 'ts ', 'ts.', 'cà phê', 'ca phe', 'cafe', 'coffee',
     'nước ép', 'nuoc ep', 'nước ngọt', 'nước suối', 'nước mía', 'nước sâm', 'nước sấu', 'nước khoáng', 'nước cam', 'nước chanh', 'nước dừa',
     'sinh tố', 'sinh to', 'chè', 'che ', 'soda', 'sữa', 'sua ', 'matcha', 'cacao', 'yaourt',
   ];
@@ -6669,7 +6669,7 @@ export function isDrinkItem(name: string, category?: string, menuList: MenuItem[
 
   // 5. Fallback bằng từ khóa đồ uống / tráng miệng phổ biến
   const drinkKeywords = [
-    'trà', 'tra ', 'nước ép', 'nuoc ep', 'nước ngọt', 'nuoc ngot', 'nước suối', 'nuoc suoi',
+    'trà', 'tra ', 'ts ', 'ts.', 'nước ép', 'nuoc ep', 'nước ngọt', 'nuoc ngot', 'nước suối', 'nuoc suoi',
     'nước mía', 'nuoc mia', 'nước sâm', 'nuoc sam', 'nước sấu', 'nuoc sau', 'nước khoáng', 'nuoc khoang',
     'nước cam', 'nước chanh', 'nước dừa', 'nước tắc',
     'sữa', 'sua', 'cà phê', 'ca phe', 'cafe', 'coffee',
@@ -6753,8 +6753,9 @@ export function getOrderTickets(
   for (const it of displayItems) {
     const combo = parseComboItem(it.name);
     if (combo) {
-      // Món combo: tách các thành phần con trong ngoặc
-      for (const part of combo.parts) {
+      // Quy tắc tách combo có dấu "+": món trước dấu "+" -> Quầy Bếp (food), món sau dấu "+" -> Quầy Bar (drink)
+      const hasPlusSeparator = (it.name || '').includes('+');
+      combo.parts.forEach((part, partIdx) => {
         // Tách số lượng nếu phần tử con có dạng: "2x Trà đào" hoặc "2 Trà đào"
         let partQty = it.quantity || 1;
         let partCleanName = part.trim();
@@ -6767,8 +6768,11 @@ export function getOrderTickets(
           }
         }
 
-        const isDrink = isDrinkItem(partCleanName, undefined, menuList);
-        if (isDrink) {
+        const isBarPart = hasPlusSeparator
+          ? partIdx > 0
+          : isDrinkItem(partCleanName, undefined, menuList);
+
+        if (isBarPart) {
           drinkItems.push({
             name: partCleanName,
             quantity: partQty,
@@ -6781,7 +6785,7 @@ export function getOrderTickets(
             isFromCombo: true,
           });
         }
-      }
+      });
     } else {
       // Món đơn thông thường
       const isDrink = isDrinkItem(it.name, it.category, menuList);
@@ -6951,7 +6955,9 @@ export function buildConsolidatedKitchenBarBills(
       const combo = parseComboItem(it.name);
 
       if (combo) {
-        for (const part of combo.parts) {
+        // Quy tắc tách combo có dấu "+": món trước dấu "+" -> Quầy Bếp, món sau dấu "+" -> Quầy Bar
+        const hasPlusSeparator = (it.name || '').includes('+');
+        combo.parts.forEach((part, partIdx) => {
           let partQty = baseQty;
           let partCleanName = part.trim();
           const partMatch = partCleanName.match(/^(\d+)\s*[xX*]?\s*(.+)$/);
@@ -6963,14 +6969,18 @@ export function buildConsolidatedKitchenBarBills(
             }
           }
 
-          if (isDrinkItem(partCleanName, undefined, menuList)) {
+          const isBarPart = hasPlusSeparator
+            ? partIdx > 0
+            : isDrinkItem(partCleanName, undefined, menuList);
+
+          if (isBarPart) {
             upsertItem(barMap, partCleanName, partQty, isRoomDelivery, true);
             barOrderCodes.add(orderCode);
           } else {
             upsertItem(kitchenMap, partCleanName, partQty, isRoomDelivery, true);
             kitchenOrderCodes.add(orderCode);
           }
-        }
+        });
       } else {
         if (isDrinkItem(it.name, it.category, menuList)) {
           upsertItem(barMap, it.name, baseQty, isRoomDelivery, false);
